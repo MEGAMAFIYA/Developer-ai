@@ -1,5 +1,6 @@
 """POST /api/scores — validate Telegram WebApp initData and save score."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -19,9 +20,13 @@ from database.game_db import (
 )
 from database.global_db import get_game_by_slug
 from services.diamond_service import award_for_score
+from services.group_notify import announce_score
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Strong refs to fire-and-forget tasks so they aren't garbage-collected mid-flight.
+_bg_tasks: set[asyncio.Task] = set()
 
 
 class ScorePayload(BaseModel):
@@ -216,6 +221,24 @@ async def post_score(payload: ScorePayload) -> dict:
         user_id, game_slug, payload.score,
         result["is_new_record"], result["rank"], diamonds_earned,
     )
+
+    # Group announcement: "player / game / score" posted in the group chat.
+    # Runs in the background so a slow/failed Telegram call never delays or
+    # breaks score saving.
+    game_row = await get_game_by_slug(game_slug)
+    task = asyncio.create_task(
+        announce_score(
+            chat_id       = chat_id,
+            user_id       = user_id,
+            username      = username,
+            first_name    = first_name,
+            game_name     = (game_row or {}).get("name") or game_slug,
+            score         = payload.score,
+            is_new_record = result["is_new_record"],
+        )
+    )
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
 
     return {
         "ok":            True,

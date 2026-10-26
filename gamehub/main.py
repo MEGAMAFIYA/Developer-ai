@@ -37,6 +37,7 @@ from config import config
 from database import init_databases, close_global_pool, close_game_pool
 from bot.router import main_router
 from bot.commands import register_commands
+from services.group_notify import set_bot
 from api.app import app as fastapi_app
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
@@ -97,6 +98,7 @@ async def main() -> None:
         loop.add_signal_handler(sig, _handle_signal)
 
     # ── Database init ─────────────────────────────────────────────────────────
+    logger.info("BUILD: start-games + police-rating + group-announce (v3) | announce=%s", config.GROUP_ANNOUNCE_SCORES)
     logger.info("Initialising databases...")
     await init_databases()
     logger.info("Databases ready.")
@@ -111,6 +113,7 @@ async def main() -> None:
         dp = Dispatcher(storage=MemoryStorage())
         dp.include_router(main_router)
         await register_commands(bot)
+        set_bot(bot)  # lets the API announce scores in groups
 
     server = _make_server()
     logger.info("Starting FastAPI on %s:%s...", config.HOST, config.PORT)

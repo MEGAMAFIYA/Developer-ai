@@ -44,6 +44,8 @@ class Config:
     )
 
     DEVELOPER_MODE: bool = os.getenv("DEVELOPER_MODE", "False").lower() == "true"
+    # O'yin tugagach natijani guruh chatiga e'lon qilish (o'chirish: GROUP_ANNOUNCE_SCORES=false)
+    GROUP_ANNOUNCE_SCORES: bool = os.getenv("GROUP_ANNOUNCE_SCORES", "True").lower() == "true"
 
     # When True, /yangi automatically commits and pushes new game files
     # (HTML + image) to the remote GitHub repository after saving to disk.

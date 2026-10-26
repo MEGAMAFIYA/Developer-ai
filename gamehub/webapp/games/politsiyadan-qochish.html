@@ -155,6 +155,29 @@
   .admin-actions{ display:flex; gap:10px; justify-content:flex-end; margin-top:6px; }
   .admin-note{ font-size:11.5px; color:#69748a; margin-top:10px; line-height:1.5; }
 
+
+  /* ---------- Leaderboard (Reytinglar) ---------- */
+  .lb-tabs{ display:flex; gap:8px; justify-content:center; margin:10px 0 8px; }
+  .lb-tab{
+    pointer-events:auto; padding:8px 22px; border-radius:12px; cursor:pointer; font-size:14px; font-weight:700;
+    color:#e8ecf3; background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.18);
+  }
+  .lb-tab.active{ color:#111; background:linear-gradient(180deg,#ffe27a,var(--accent)); border-color:transparent; }
+  .lb-list{
+    display:flex; flex-direction:column; gap:6px; width:min(340px,88vw); max-height:32vh;
+    overflow-y:auto; touch-action:pan-y; margin-bottom:6px;
+  }
+  .lb-row{
+    display:flex; align-items:center; gap:10px; padding:8px 12px; border-radius:12px;
+    background:var(--panel); border:1px solid rgba(255,255,255,0.12);
+  }
+  .lb-row.lb-me{ border-color:var(--accent); background:rgba(255,204,51,0.16); }
+  .lb-rank{ min-width:30px; text-align:left; font-weight:800; color:var(--accent); }
+  .lb-name{ flex:1; text-align:left; font-size:13px; font-weight:600; color:#e8ecf3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lb-score{ font-weight:800; font-size:13px; color:#8de0ff; }
+  .lb-empty{ color:rgba(255,255,255,0.65); font-size:13px; padding:10px 0; }
+  .lb-heading{ font-size:15px; font-weight:700; color:#c9d3e0; margin-top:10px; }
+
   /* ---------- Telegram-not-detected notice (non-blocking toast) ---------- */
   #tgNotice{
     position:fixed; left:50%; bottom:14px; transform:translateX(-50%) translateY(140%);
@@ -186,6 +209,7 @@
   <div class="subtitle">Politsiya mashinalaridan imkon qadar uzoqroq qoching. To'g'ri yursangiz ular tezlashadi — burilib ularni bir-biriga urishtiring!</div>
   <div class="score-line">Eng yaxshi natija: <b id="menuBest">0</b></div>
   <button class="btn" id="startBtn">Boshlash</button>
+  <button class="btn secondary" id="menuLbBtn">🏆 Reytinglar</button>
   <div class="controls-info">
     Kompyuter: WASD yoki strelkalar bilan boshqaring.<br>
     Telefon: pastdagi burilish tugmalari va gaz tugmasidan foydalaning.
@@ -206,7 +230,24 @@
   <div class="title" style="color:var(--danger); text-shadow:0 0 18px rgba(255,59,59,0.6),0 4px 0 #5a0000;">O'yin tugadi</div>
   <div class="score-line">Ochko: <b id="finalScore">0</b></div>
   <div class="score-line">Eng yaxshi natija: <b id="finalBest">0</b></div>
+  <div class="lb-heading">🏆 Reyting</div>
+  <div class="lb-tabs" id="lbTabsGo">
+    <div class="lb-tab active" data-scope="global">Global</div>
+    <div class="lb-tab" data-scope="group">Guruh</div>
+  </div>
+  <div class="lb-list" id="lbListGo"></div>
   <button class="btn" id="restartBtn">Qayta o'ynash</button>
+</div>
+
+<!-- ---------- Leaderboard (from menu) ---------- -->
+<div id="leaderboardScreen" class="overlay hidden">
+  <div class="title" style="font-size:clamp(24px,6vw,40px);">🏆 Reytinglar</div>
+  <div class="lb-tabs" id="lbTabsMain">
+    <div class="lb-tab active" data-scope="global">Global</div>
+    <div class="lb-tab" data-scope="group">Guruh</div>
+  </div>
+  <div class="lb-list" id="lbListMain"></div>
+  <button class="btn secondary" id="lbBackBtn">Orqaga</button>
 </div>
 
 <!-- ---------- Mobile Controls ---------- -->
@@ -293,9 +334,77 @@ function submitScore(finalScore){
       init_data: initData,
       chat_id: CHAT_ID
     })
+  }).then(res => {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    // Score is stored — refresh the leaderboard shown on the Game Over screen.
+    const activeTab = document.querySelector('#lbTabsGo .lb-tab.active');
+    loadLeaderboardInto(document.getElementById('lbListGo'), activeTab ? activeTab.dataset.scope : 'global');
   }).catch(err => {
     console.warn("Natijani /api/scores ga yuborishda xatolik:", err);
   });
+}
+
+/* ======================================================================
+   LEADERBOARD — GET /api/scores (Global / Guruh tabs), same as other games
+   ====================================================================== */
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function fetchLeaderboard(scope){
+  if (scope === 'group' && !CHAT_ID) return null; // no group context — nothing to show
+  try {
+    let url = '/api/scores?game=' + encodeURIComponent(GAME_SLUG) + '&scope=' + scope;
+    if (scope === 'group') url += '&chat_id=' + CHAT_ID;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    return Array.isArray(data) ? data : (Array.isArray(data.leaderboard) ? data.leaderboard : null);
+  } catch (e) { return null; }
+}
+function renderLeaderboardInto(container, list, scope){
+  if (!container) return;
+  if (list === null){
+    container.innerHTML = '<div class="lb-empty">' + (scope === 'group' && !CHAT_ID
+      ? "Guruh reytingi faqat guruh ichida ochilgan o'yinda ko'rinadi."
+      : "Reytingni yuklab bo'lmadi.") + '</div>';
+    return;
+  }
+  if (list.length === 0){
+    container.innerHTML = '<div class="lb-empty">Hozircha reyting mavjud emas.</div>';
+    return;
+  }
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const myId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? String(tg.initDataUnsafe.user.id) : null;
+  const medals = ['🥇','🥈','🥉'];
+  container.innerHTML = list.map((row, i) => {
+    const name = row.name || row.first_name || row.username || ("O'yinchi " + (i + 1));
+    const sc = (row.score !== undefined) ? row.score : (row.best_score !== undefined ? row.best_score : '');
+    const isMe = myId !== null && row.user_id !== undefined && String(row.user_id) === myId;
+    return '<div class="lb-row' + (isMe ? ' lb-me' : '') + '">'
+      + '<span class="lb-rank">' + (medals[i] || ('#' + (i + 1))) + '</span>'
+      + '<span class="lb-name">' + escapeHtml(name) + '</span>'
+      + '<span class="lb-score">' + escapeHtml(sc) + '</span>'
+      + '</div>';
+  }).join('');
+}
+function loadLeaderboardInto(container, scope){
+  if (!container) return;
+  scope = scope || 'global';
+  container.innerHTML = '<div class="lb-empty">Yuklanmoqda...</div>';
+  fetchLeaderboard(scope).then(list => renderLeaderboardInto(container, list, scope));
+}
+function setupLbTabs(tabsEl, container){
+  if (!tabsEl || !container) return;
+  const btns = tabsEl.querySelectorAll('.lb-tab');
+  btns.forEach(b => {
+    b.onclick = () => {
+      btns.forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      loadLeaderboardInto(container, b.dataset.scope);
+    };
+  });
+  const activeBtn = tabsEl.querySelector('.lb-tab.active') || btns[0];
+  loadLeaderboardInto(container, activeBtn ? activeBtn.dataset.scope : 'global');
 }
 
 /* Persistent administrator list (everyone except the OWNER). Stored as a
@@ -1112,6 +1221,7 @@ function triggerGameOver(){
   mobileControls.classList.remove('active');
   pauseBgMusic();
   submitScore(finalScore); // automatic, single, real Game Over result — no button
+  setupLbTabs(document.getElementById('lbTabsGo'), document.getElementById('lbListGo'));
 }
 
 function startGame(){
@@ -1126,6 +1236,15 @@ function startGame(){
 }
 
 document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('menuLbBtn').addEventListener('click', () => {
+  hideOverlay(menuScreen);
+  showOverlay(document.getElementById('leaderboardScreen'));
+  setupLbTabs(document.getElementById('lbTabsMain'), document.getElementById('lbListMain'));
+});
+document.getElementById('lbBackBtn').addEventListener('click', () => {
+  hideOverlay(document.getElementById('leaderboardScreen'));
+  showOverlay(menuScreen);
+});
 document.getElementById('restartBtn').addEventListener('click', startGame);
 document.getElementById('restartFromPauseBtn').addEventListener('click', startGame);
 

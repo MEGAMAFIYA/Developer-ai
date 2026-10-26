@@ -132,7 +132,13 @@ async def serve_game(slug: str):
 
     game_file = GAMES_DIR / f"{slug}.html"
     if game_file.exists():
-        return FileResponse(str(game_file), media_type="text/html")
+        # no-cache: Telegram's WebView otherwise keeps showing a stale copy of
+        # the game after it has been updated.
+        return FileResponse(
+            str(game_file),
+            media_type="text/html",
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
     return HTMLResponse(_NOT_FOUND_HTML.format(slug=slug), status_code=404)
 
