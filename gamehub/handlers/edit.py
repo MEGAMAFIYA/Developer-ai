@@ -3,7 +3,8 @@
 Steps (each shows current value + ✅ O'tkazish / ❌ Bekor qilish buttons):
   1. Name          — free text
   2. Description   — free text
-  3. Cover image   — photo or image document
+  3. Cover image   — photo / image document, yoki 🎬 MP4 YARATISH
+                     (o'yinni Mini App'da o'ynab video yozib olish — /yangi dagidek)
   4. HTML file     — .html document  (slug stays the same, links unchanged)
   5. Category      — free text
   6. Tags          — comma-separated free text
@@ -11,7 +12,11 @@ Steps (each shows current value + ✅ O'tkazish / ❌ Bekor qilish buttons):
   → Confirm card  — ✅ Saqlash | ✏️ Yana tahrirlash | ❌ Bekor qilish
 """
 
+import asyncio
 import logging
+import shutil
+from pathlib import Path
+
 from aiogram import Router, Bot, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -22,17 +27,30 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
     FSInputFile,
+    WebAppInfo,
 )
 
 from config import config
 from database.global_db import get_all_games, get_game_by_slug, update_game
+from services import recording_bridge
+from services.game_video_service import convert_recorded_video_to_mp4
 from services.upload_service import (
     save_html, save_image, image_db_url,
     image_ext_from_filename_or_mime, WEBAPP_DIR,
+    ASSETS_DIR, GAMES_DIR,
 )
 
 logger = logging.getLogger(__name__)
 router = Router()
+
+# Background tasks waiting for an uploaded WEBM, keyed by admin user_id.
+_EDIT_POLL_TASKS: dict[int, asyncio.Task] = {}
+POLL_INTERVAL_SECONDS = 2
+POLL_MAX_SECONDS = 15 * 60  # give up waiting after 15 minutes
+
+# Recorded MP4s are kept here until the admin confirms the save, so the
+# live cover asset is never overwritten by an unconfirmed recording.
+EDIT_VIDEO_TMP_DIR = WEBAPP_DIR / "recording_uploads"
 
 # ── FSM States ────────────────────────────────────────────────────────────────
 
@@ -40,6 +58,7 @@ class EditGameFSM(StatesGroup):
     waiting_name        = State()   # 1 – display name
     waiting_description = State()   # 2 – description
     waiting_image       = State()   # 3 – cover image
+    waiting_recording   = State()   # 3b – MP4 recording in the Mini App
     waiting_html        = State()   # 4 – HTML file
     waiting_category    = State()   # 5 – category
     waiting_tags        = State()   # 6 – tags
@@ -60,6 +79,30 @@ def _skip_kb() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="✅ O'tkazish",    callback_data="edit:skip"),
         InlineKeyboardButton(text="❌ Bekor qilish", callback_data="edit:cancel"),
     ]])
+
+
+def _image_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎬 MP4 YARATISH", callback_data="edit:create_mp4")],
+        [
+            InlineKeyboardButton(text="✅ O'tkazish",    callback_data="edit:skip"),
+            InlineKeyboardButton(text="❌ Bekor qilish", callback_data="edit:cancel"),
+        ],
+    ])
+
+
+def _recorder_kb(recorder_url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="▶️ O'yinni ochish va yozish",
+            web_app=WebAppInfo(url=recorder_url),
+        )],
+        [InlineKeyboardButton(text="🔄 Holatni tekshirish", callback_data="edit:recording_check")],
+        [
+            InlineKeyboardButton(text="↩️ Orqaga",       callback_data="edit:recording_back"),
+            InlineKeyboardButton(text="❌ Bekor qilish", callback_data="edit:cancel"),
+        ],
+    ])
 
 
 def _visibility_kb() -> InlineKeyboardMarkup:
@@ -118,10 +161,12 @@ async def _ask_image(target: Message, state: FSMContext) -> None:
     await target.answer(
         f"3️⃣ <b>Muqova rasmi</b>\n\n"
         f"Hozirgi rasm: <code>{img}</code>\n\n"
-        "Yangi rasm yuboring (foto yoki rasm fayli)\n"
-        "yoki o'tkazib yuboring:",
+        "Yangi rasm yuboring (foto yoki rasm fayli)\n\n"
+        "🎬 <b>MP4 YARATISH</b> — o'yinni o'z telefoningizda ochib, "
+        "o'zingiz o'ynab video yozib olasiz.\n\n"
+        "Yoki o'tkazib yuboring:",
         parse_mode="HTML",
-        reply_markup=_skip_kb(),
+        reply_markup=_image_kb(),
     )
 
 
@@ -199,7 +244,15 @@ async def _ask_confirm(target: Message, state: FSMContext) -> None:
     )
     kb = _confirm_kb()
 
-    # Prefer new image file_id → then existing local file → text fallback
+    # Newly recorded MP4 → then new image file_id → existing local file → text
+    mp4_path = data.get("edit_image_path")
+    if data.get("edit_image_kind") == "mp4" and mp4_path and Path(mp4_path).exists():
+        await target.answer_video(
+            video=FSInputFile(mp4_path), caption=caption, reply_markup=kb,
+            parse_mode="HTML", supports_streaming=True,
+        )
+        return
+
     new_fid = data.get("edit_image_file_id")
     if new_fid and data.get("edit_image_kind") == "animation":
         await target.answer_animation(
@@ -222,7 +275,13 @@ async def _ask_confirm(target: Message, state: FSMContext) -> None:
         fp = WEBAPP_DIR / orig_url.removeprefix("/webapp/")
         if fp.exists():
             try:
-                if fp.suffix.lower() == ".gif":
+                if fp.suffix.lower() == ".mp4":
+                    await target.answer_video(
+                        video=FSInputFile(str(fp)),
+                        caption=caption, reply_markup=kb, parse_mode="HTML",
+                        supports_streaming=True,
+                    )
+                elif fp.suffix.lower() == ".gif":
                     await target.answer_document(
                         document=FSInputFile(str(fp)),
                         caption=caption, reply_markup=kb, parse_mode="HTML",
@@ -252,6 +311,7 @@ async def cmd_tuzatish(message: Message, state: FSMContext) -> None:
         await message.answer("⛔ Bu buyruq faqat admin uchun!")
         return
 
+    _cleanup_recording(message.from_user.id)
     await state.clear()
     games = await get_all_games(only_active=False)
 
@@ -310,6 +370,7 @@ async def cb_select_game(callback: CallbackQuery, state: FSMContext) -> None:
         "edit_image_file_id": None,
         "edit_image_ext":     None,
         "edit_image_kind":    None,
+        "edit_image_path":    None,
         "edit_html_file":     game.get("html_file", f"{game['slug']}.html"),
         "edit_html_file_id":  None,
         "edit_category":      game.get("category", "arcade"),
@@ -384,8 +445,9 @@ async def step_image(message: Message, state: FSMContext) -> None:
 
     else:
         await message.answer(
-            "⚠️ Iltimos, rasmni foto yoki rasm fayli sifatida yuboring.",
-            reply_markup=_skip_kb(),
+            "⚠️ Iltimos, rasmni foto yoki rasm fayli sifatida yuboring "
+            "yoki 🎬 MP4 YARATISH tugmasini bosing.",
+            reply_markup=_image_kb(),
         )
         return
 
@@ -393,8 +455,220 @@ async def step_image(message: Message, state: FSMContext) -> None:
         edit_image_file_id=file_id,
         edit_image_ext=ext,
         edit_image_kind=image_kind,
+        edit_image_path=None,
     )
     await _ask_html(message, state)
+
+
+# ── Step 3b: 🎬 MP4 YARATISH — record gameplay in the Mini App ────────────────
+
+def _cleanup_recording(user_id: int) -> None:
+    """Cancel the poll task and any pending recording session of this admin."""
+    task = _EDIT_POLL_TASKS.pop(user_id, None)
+    if task and not task.done():
+        task.cancel()
+    recording_bridge.cancel_sessions_for_user(user_id)
+
+
+@router.callback_query(F.data == "edit:create_mp4", EditGameFSM.waiting_image)
+async def cb_create_mp4(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not _is_admin(callback.from_user.id):
+        await callback.answer("⛔ Ruxsat yo'q!", show_alert=True)
+        return
+    if not callback.message:
+        await callback.answer()
+        return
+
+    data = await state.get_data()
+    slug = data["slug"]
+
+    # The recorder iframes /games/{slug}, i.e. the HTML currently on disk.
+    if not (GAMES_DIR / f"{slug}.html").exists():
+        await callback.answer(
+            "❌ O'yinning HTML fayli serverda topilmadi.", show_alert=True
+        )
+        return
+
+    await callback.answer("🎬 MP4 rejimi tayyorlanmoqda...")
+
+    user_id = callback.from_user.id
+    chat_id = callback.message.chat.id
+    _cleanup_recording(user_id)  # stale session/task from a previous attempt
+
+    token = recording_bridge.create_session(user_id=user_id, chat_id=chat_id, slug=slug)
+    await state.update_data(edit_recording_token=token)
+    await state.set_state(EditGameFSM.waiting_recording)
+
+    recorder_url = f"{config.WEBAPP_URL.rstrip('/')}/record/{slug}?token={token}"
+    await callback.message.answer(
+        "🎮 <b>O'yin tayyor!</b>\n\n"
+        "▶️ tugmasini bosing — o'yin to'g'ridan-to'g'ri SIZNING "
+        "telefoningizda ochiladi.\n\n"
+        "🎥 <b>YOZISH</b> — sahifa ichida video yozishni boshlaydi\n"
+        "⏹ <b>TO'XTATISH</b> — yozishni tugatadi va avtomatik yuboradi\n\n"
+        "Yuborilgach, shu suhbatga o'zimiz qaytamiz — "
+        "hech narsa bosishingiz shart emas.\n\n"
+        "<i>Eslatma: hozir serverdagi joriy HTML yoziladi.</i>",
+        parse_mode="HTML",
+        reply_markup=_recorder_kb(recorder_url),
+    )
+
+    _EDIT_POLL_TASKS[user_id] = asyncio.create_task(
+        _poll_recording_upload(bot, chat_id, user_id, token, state)
+    )
+
+
+async def _finalize_uploaded_recording(
+    bot: Bot, chat_id: int, token: str, state: FSMContext
+) -> None:
+    """Convert the uploaded WEBM to MP4, keep it pending, continue to step 4."""
+    session = recording_bridge.get_session(token)
+    if not session or session.status != "uploaded" or not session.webm_path:
+        return
+
+    status_msg = await bot.send_message(
+        chat_id,
+        "🎬 <b>Video qabul qilindi!</b>\n\n"
+        "📐 640×360 formatga o'tkazilmoqda...\n"
+        "⏳ Iltimos, kuting...",
+        parse_mode="HTML",
+    )
+    try:
+        # Temp file — copied over the live cover only when the admin saves.
+        EDIT_VIDEO_TMP_DIR.mkdir(parents=True, exist_ok=True)
+        mp4_path = await convert_recorded_video_to_mp4(
+            source=session.webm_path,
+            destination=EDIT_VIDEO_TMP_DIR / f"{session.slug}.edit_{token}.mp4",
+        )
+
+        # Replace any earlier pending recording.
+        old = (await state.get_data()).get("edit_image_path")
+        if old and old != str(mp4_path):
+            Path(old).unlink(missing_ok=True)
+
+        await state.update_data(
+            edit_image_file_id=None,
+            edit_image_ext=".mp4",
+            edit_image_kind="mp4",
+            edit_image_path=str(mp4_path),
+        )
+        await bot.send_video(
+            chat_id=chat_id,
+            video=FSInputFile(str(mp4_path)),
+            caption="✅ <b>MP4 tayyor!</b> Yangi muqova sifatida saqlanadi.",
+            parse_mode="HTML",
+            supports_streaming=True,
+        )
+        await _ask_html(status_msg, state)
+        logger.info("[EDIT RECORDING] MP4 finalized: slug=%s path=%s", session.slug, mp4_path)
+    except Exception as exc:
+        logger.exception("[EDIT RECORDING] Finalize failed: %s", exc)
+        await status_msg.edit_text(
+            "❌ <b>MP4 yaratishda xato</b>\n\n"
+            f"<code>{str(exc)[:800]}</code>\n\n"
+            "🎬 MP4 YARATISH tugmasi orqali qaytadan urinib ko'rishingiz "
+            "yoki rasm yuborishingiz mumkin.",
+            parse_mode="HTML",
+        )
+        await _ask_image(status_msg, state)
+    finally:
+        recording_bridge.pop_session(token)
+        try:
+            if session.webm_path and session.webm_path.exists():
+                session.webm_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+async def _poll_recording_upload(
+    bot: Bot, chat_id: int, user_id: int, token: str, state: FSMContext
+) -> None:
+    """Wait in the background until the Mini App uploads the WEBM."""
+    try:
+        elapsed = 0
+        while elapsed < POLL_MAX_SECONDS:
+            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            elapsed += POLL_INTERVAL_SECONDS
+
+            # Admin moved on / cancelled → stop silently.
+            if await state.get_state() != EditGameFSM.waiting_recording.state:
+                return
+            session = recording_bridge.get_session(token)
+            if not session:
+                return
+
+            if session.status == "uploaded":
+                await _finalize_uploaded_recording(bot, chat_id, token, state)
+                return
+            if session.status == "error":
+                await bot.send_message(
+                    chat_id, f"❌ Video yozishda xato: {session.error or 'noma`lum xato'}"
+                )
+                recording_bridge.pop_session(token)
+                await state.set_state(EditGameFSM.waiting_image)
+                return
+
+        await bot.send_message(
+            chat_id,
+            "⌛ <b>Video yozish vaqti tugadi.</b>\n\n"
+            "🎬 MP4 YARATISH tugmasi orqali qaytadan urinib ko'ring "
+            "yoki rasm yuboring.",
+            parse_mode="HTML",
+        )
+        recording_bridge.pop_session(token)
+        if await state.get_state() == EditGameFSM.waiting_recording.state:
+            await state.set_state(EditGameFSM.waiting_image)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("[EDIT RECORDING] Poll task crashed: token=%s", token)
+    finally:
+        if _EDIT_POLL_TASKS.get(user_id) is asyncio.current_task():
+            _EDIT_POLL_TASKS.pop(user_id, None)
+
+
+@router.callback_query(F.data == "edit:recording_check", EditGameFSM.waiting_recording)
+async def cb_recording_check(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    token = (await state.get_data()).get("edit_recording_token")
+    session = recording_bridge.get_session(token) if token else None
+    if not session:
+        await callback.answer(
+            "❌ Session topilmadi yoki muddati tugagan. "
+            "Orqaga qaytib, MP4 YARATISH tugmasini qayta bosing.",
+            show_alert=True,
+        )
+        return
+    if session.status == "uploaded":
+        await callback.answer("✅ Video topildi, ishlanmoqda...")
+        await _finalize_uploaded_recording(bot, callback.message.chat.id, token, state)
+        return
+    if session.status == "error":
+        await callback.answer(f"❌ Xato: {session.error}", show_alert=True)
+        return
+    await callback.answer(
+        "⏳ Hali video yuborilmagan. O'ynab, 🎥 YOZISH / ⏹ TO'XTATISH "
+        "tugmalarini bosing.",
+        show_alert=True,
+    )
+
+
+@router.callback_query(F.data == "edit:recording_back", EditGameFSM.waiting_recording)
+async def cb_recording_back(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer("↩️ Orqaga")
+    _cleanup_recording(callback.from_user.id)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await _ask_image(callback.message, state)
+
+
+@router.message(EditGameFSM.waiting_recording)
+async def step_recording_text(message: Message) -> None:
+    await message.answer(
+        "⏳ Video yozilishi kutilmoqda. ▶️ tugmasi orqali o'yinni oching, "
+        "yoki ↩️ Orqaga / ❌ Bekor qilish tugmalaridan foydalaning."
+    )
 
 
 # ── Step 4: HTML file ─────────────────────────────────────────────────────────
@@ -494,6 +768,10 @@ async def cb_skip(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "edit:cancel")
 async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    _cleanup_recording(callback.from_user.id)
+    pending = (await state.get_data()).get("edit_image_path")
+    if pending:
+        Path(pending).unlink(missing_ok=True)
     await state.clear()
     await callback.answer("❌ Bekor qilindi")
     try:
@@ -542,11 +820,22 @@ async def cb_save(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
             else:
                 logger.info("[GITHUB] AUTO_GITHUB_PUSH=False — HTML push o'tkazib yuborildi")
 
-        # 2. Replace image on disk if a new image was uploaded
-        if data.get("edit_image_file_id") and data.get("edit_image_ext"):
+        # 2. Replace image on disk if a new image / recorded MP4 is pending
+        image_path = None
+        mp4_tmp = data.get("edit_image_path")
+        if data.get("edit_image_kind") == "mp4" and mp4_tmp:
+            if not Path(mp4_tmp).exists():
+                raise RuntimeError("MP4 fayl topilmadi.")
+            ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+            image_path = ASSETS_DIR / f"{slug}.mp4"
+            shutil.copyfile(mp4_tmp, image_path)
+            Path(mp4_tmp).unlink(missing_ok=True)
+        elif data.get("edit_image_file_id") and data.get("edit_image_ext"):
             image_path = await save_image(
                 bot, data["edit_image_file_id"], slug, data["edit_image_ext"]
             )
+
+        if image_path is not None:
             image_url = image_db_url(slug, image_path.suffix)
             logger.info("Replaced image for slug=%s → %s", slug, image_url)
 
