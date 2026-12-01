@@ -55,11 +55,12 @@ async def convert_recorded_video_to_mp4(
 
         "-vf",
         (
-            f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:"
-            "force_original_aspect_ratio=decrease,"
-            f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:"
-            "(ow-iw)/2:"
-            "(oh-ih)/2"
+            # Landscape clips -> 640x360, portrait clips (pure HTML games)
+            # -> 360x640, so nothing gets squeezed into tiny letterboxed video.
+            "scale=w='if(gt(iw,ih),640,360)':h='if(gt(iw,ih),360,640)':"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            "pad=w='if(gt(iw,ih),640,360)':h='if(gt(iw,ih),360,640)':"
+            "x='(ow-iw)/2':y='(oh-ih)/2'"
         ),
 
         "-c:v",

@@ -107,6 +107,9 @@ var frameWrap = document.getElementById('frameWrap');
 
 var RECORD_W = 640;
 var RECORD_H = 360;
+var domMode = false;      // true when the game has no <canvas> (pure HTML/CSS game)
+var mirrorCanvas = null;
+var mirrorActive = false;
 
 /* Scale the (fixed 640x360) iframe up visually to fill the available
    space on the admin's phone, without changing its real internal
@@ -139,6 +142,22 @@ function findCanvas() {{
   }}
 }}
 
+function enterDomMode() {{
+  /* Pure HTML/CSS games (no <canvas>) cannot use captureStream(), and
+     getDisplayMedia() does not exist inside Telegram's Android WebView.
+     Instead we mirror the game's DOM into an offscreen canvas (see
+     snapshotDom) and record THAT. These games are usually portrait, so the
+     frame switches to 360x640. */
+  domMode = true;
+  RECORD_W = 360;
+  RECORD_H = 640;
+  frame.style.width = RECORD_W + 'px';
+  frame.style.height = RECORD_H + 'px';
+  fitFrame();
+  setStatus('✅ Tayyor — 🎥 YOZISH tugmasini bosing');
+  btnRecord.disabled = false;
+}}
+
 function waitForCanvas(triesLeft) {{
   var canvas = findCanvas();
   if (canvas) {{
@@ -147,16 +166,66 @@ function waitForCanvas(triesLeft) {{
     return;
   }}
   if (triesLeft <= 0) {{
-    setStatus('⚠️ Canvas topilmadi. Ekranni yozishga urinib ko\\'riladi.');
-    btnRecord.disabled = false;
+    enterDomMode();
     return;
   }}
   setTimeout(function () {{ waitForCanvas(triesLeft - 1); }}, 300);
 }}
 
 frame.addEventListener('load', function () {{
-  waitForCanvas(20);
+  waitForCanvas(10);
 }});
+
+/* ---- DOM -> canvas mirror (for games without a <canvas>) ---------------
+   Serialises the iframe's document into an SVG <foreignObject>, draws it
+   onto an offscreen canvas ~10x/second, and the canvas is what gets
+   recorded. The game is self-contained (inline CSS), so this renders it
+   faithfully. Scripts are stripped from the copy. */
+var MIRROR_SCALE = 1.5;
+var MIRROR_FPS = 10;
+
+function snapshotDom() {{
+  return new Promise(function (resolve) {{
+    try {{
+      var doc = frame.contentDocument;
+      var clone = doc.documentElement.cloneNode(true);
+      var scripts = clone.querySelectorAll('script, link, iframe');
+      for (var i = 0; i < scripts.length; i++) scripts[i].parentNode.removeChild(scripts[i]);
+      /* The copy is re-rendered from scratch every frame, so CSS animations
+         would restart at t=0 each time (e.g. fadeIn => opacity 0 => blank
+         video). Freeze them in their final state. */
+      var fix = doc.createElement('style');
+      fix.textContent = '*,*::before,*::after{{animation:none!important;transition:none!important;}}';
+      clone.querySelector('head').appendChild(fix);
+      var xml = new XMLSerializer().serializeToString(clone);
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + RECORD_W + '" height="' + RECORD_H + '">'
+              + '<foreignObject x="0" y="0" width="100%" height="100%">' + xml + '</foreignObject></svg>';
+      var img = new Image();
+      img.onload = function () {{
+        try {{
+          var ctx = mirrorCanvas.getContext('2d');
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, mirrorCanvas.width, mirrorCanvas.height);
+          ctx.drawImage(img, 0, 0, mirrorCanvas.width, mirrorCanvas.height);
+        }} catch (e) {{}}
+        resolve(true);
+      }};
+      img.onerror = function () {{ resolve(false); }};
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }} catch (e) {{
+      resolve(false);
+    }}
+  }});
+}}
+
+async function mirrorLoop() {{
+  while (mirrorActive) {{
+    var t0 = Date.now();
+    await snapshotDom();
+    var wait = Math.max(0, 1000 / MIRROR_FPS - (Date.now() - t0));
+    await new Promise(function (r) {{ setTimeout(r, wait); }});
+  }}
+}}
 
 function pickMimeType() {{
   var options = [
@@ -179,7 +248,21 @@ async function startRecording() {{
   var canvas = findCanvas();
 
   try {{
-    if (canvas && canvas.captureStream) {{
+    if (domMode) {{
+      mirrorCanvas = document.createElement('canvas');
+      mirrorCanvas.width = Math.round(RECORD_W * MIRROR_SCALE);
+      mirrorCanvas.height = Math.round(RECORD_H * MIRROR_SCALE);
+      if (!mirrorCanvas.captureStream) {{
+        throw new Error('Bu qurilmada video yozish qo\\'llab-quvvatlanmaydi.');
+      }}
+      var ok = await snapshotDom();
+      if (!ok) {{
+        throw new Error('O\\'yin ekranini olib bo\\'lmadi.');
+      }}
+      stream = mirrorCanvas.captureStream(MIRROR_FPS);
+      mirrorActive = true;
+      mirrorLoop();
+    }} else if (canvas && canvas.captureStream) {{
       stream = canvas.captureStream(30);
     }} else if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {{
       stream = await navigator.mediaDevices.getDisplayMedia({{ video: true, audio: false }});
@@ -203,6 +286,7 @@ async function startRecording() {{
     setStatus('🔴 Yozilmoqda — o\\'ynang, tugatgach TO\\'XTATISHni bosing');
     btnStop.disabled = false;
   }} catch (err) {{
+    mirrorActive = false;
     setStatus('❌ Xato: ' + (err && err.message ? err.message : err));
     btnRecord.disabled = false;
   }}
@@ -210,6 +294,7 @@ async function startRecording() {{
 
 function stopRecording() {{
   btnStop.disabled = true;
+  mirrorActive = false;
   if (recorder && recorder.state !== 'inactive') {{
     recorder.stop();
   }}
