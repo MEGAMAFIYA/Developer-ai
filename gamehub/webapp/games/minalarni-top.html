@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Minalarni Top</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* ===================== ASOSIY O'ZGARUVCHILAR ===================== */
+  :root{
+    --bg-deep:#060714;
+    --bg-panel:#0d1024;
+    --neon-cyan:#00f0ff;
+    --neon-magenta:#ff2bd6;
+    --neon-purple:#9b30ff;
+    --neon-green:#39ff8a;
+    --neon-red:#ff3860;
+    --neon-yellow:#ffe14d;
+    --text-main:#eaf6ff;
+    --text-dim:#8ea3c7;
+    --cell-size: 34px;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color: transparent; user-select:none; }
+  html,body{
+    margin:0; padding:0; height:100%;
+    background:radial-gradient(circle at 50% 0%, #131735 0%, var(--bg-deep) 60%);
+    color:var(--text-main);
+    font-family:'Segoe UI', Roboto, Arial, sans-serif;
+    overflow-x:hidden;
+  }
+  #app{ min-height:100%; display:flex; flex-direction:column; align-items:center; padding:16px; }
+
+  /* ===================== UMUMIY ELEMENTLAR ===================== */
+  .screen{ width:100%; max-width:640px; display:flex; flex-direction:column; align-items:center; animation:fadeIn .4s ease; }
+  .hidden{ display:none !important; }
+  @keyframes fadeIn{ from{opacity:0; transform:translateY(10px);} to{opacity:1; transform:translateY(0);} }
+
+  .title-logo{
+    font-size:2.4rem; font-weight:800; letter-spacing:2px; margin:18px 0 6px;
+    color:var(--neon-cyan);
+    text-shadow:0 0 8px var(--neon-cyan), 0 0 20px var(--neon-cyan), 0 0 40px var(--neon-purple);
+    text-align:center;
+  }
+  .subtitle{ color:var(--text-dim); margin-bottom:24px; font-size:.9rem; letter-spacing:1px; }
+
+  .neon-btn{
+    position:relative;
+    width:100%; max-width:320px;
+    padding:14px 20px; margin:8px 0;
+    background:linear-gradient(145deg, #10142c, #0a0d1e);
+    border:2px solid var(--neon-cyan);
+    color:var(--text-main);
+    border-radius:12px;
+    font-size:1rem; font-weight:600; letter-spacing:.5px;
+    cursor:pointer;
+    box-shadow:0 0 6px var(--neon-cyan) inset, 0 0 10px rgba(0,240,255,.3);
+    transition:transform .15s ease, box-shadow .25s ease, background .25s ease;
+  }
+  .neon-btn:hover{ transform:translateY(-2px); box-shadow:0 0 14px var(--neon-cyan), 0 0 22px var(--neon-cyan) inset; }
+  .neon-btn:active{ transform:translateY(0) scale(.97); }
+  .neon-btn.magenta{ border-color:var(--neon-magenta); box-shadow:0 0 6px var(--neon-magenta) inset, 0 0 10px rgba(255,43,214,.3); }
+  .neon-btn.magenta:hover{ box-shadow:0 0 14px var(--neon-magenta), 0 0 22px var(--neon-magenta) inset; }
+  .neon-btn.purple{ border-color:var(--neon-purple); box-shadow:0 0 6px var(--neon-purple) inset, 0 0 10px rgba(155,48,255,.3); }
+  .neon-btn.purple:hover{ box-shadow:0 0 14px var(--neon-purple), 0 0 22px var(--neon-purple) inset; }
+  .neon-btn.small{ max-width:150px; padding:10px 12px; font-size:.9rem; }
+  .neon-btn:disabled{ opacity:.4; cursor:not-allowed; transform:none; }
+
+  .panel{
+    width:100%; background:var(--bg-panel);
+    border:1px solid rgba(0,240,255,.25);
+    border-radius:16px; padding:20px;
+    box-shadow:0 0 25px rgba(0,240,255,.08);
+    margin-bottom:16px;
+  }
+  .panel h2{ margin-top:0; color:var(--neon-cyan); text-shadow:0 0 6px var(--neon-cyan); font-size:1.2rem; }
+  .panel p, .panel li{ color:var(--text-dim); line-height:1.6; font-size:.92rem; }
+
+  .row{ display:flex; gap:10px; flex-wrap:wrap; justify-content:center; width:100%; }
+
+  /* ===================== QIYINCHILIK TANLASH ===================== */
+  .diff-card{
+    flex:1; min-width:150px; max-width:180px;
+    background:var(--bg-panel); border:2px solid rgba(255,255,255,.08);
+    border-radius:14px; padding:16px; text-align:center; cursor:pointer;
+    transition:all .2s ease;
+  }
+  .diff-card:hover{ border-color:var(--neon-cyan); box-shadow:0 0 14px rgba(0,240,255,.4); transform:translateY(-3px); }
+  .diff-card.selected{ border-color:var(--neon-green); box-shadow:0 0 14px rgba(57,255,138,.5); }
+  .diff-card h3{ margin:4px 0; color:var(--text-main); }
+  .diff-card span{ color:var(--text-dim); font-size:.8rem; }
+
+  /* ===================== O'YIN HUD ===================== */
+  .hud{
+    width:100%; display:flex; justify-content:space-between; align-items:center;
+    background:var(--bg-panel); border:1px solid rgba(0,240,255,.25);
+    border-radius:14px; padding:10px 16px; margin-bottom:12px; gap:8px; flex-wrap:wrap;
+  }
+  .hud-item{ display:flex; flex-direction:column; align-items:center; min-width:60px; }
+  .hud-item .label{ font-size:.65rem; color:var(--text-dim); letter-spacing:1px; }
+  .hud-item .value{ font-size:1.15rem; font-weight:700; color:var(--neon-yellow); text-shadow:0 0 6px rgba(255,225,77,.7); }
+  .hud-controls{ display:flex; gap:6px; }
+  .icon-btn{
+    background:#10142c; border:1px solid var(--neon-purple); color:var(--text-main);
+    border-radius:10px; width:42px; height:42px; font-size:1.1rem; cursor:pointer;
+    display:flex; align-items:center; justify-content:center;
+    transition:all .2s ease;
+  }
+  .icon-btn:hover{ box-shadow:0 0 10px var(--neon-purple); transform:scale(1.05); }
+  .icon-btn.active{ background:var(--neon-purple); box-shadow:0 0 14px var(--neon-purple); }
+
+  /* ===================== O'YIN TAXTASI ===================== */
+  #board-wrapper{
+    width:100%; overflow:auto; display:flex; justify-content:center;
+    padding:6px; border-radius:14px; background:rgba(0,0,0,.25);
+    border:1px solid rgba(0,240,255,.15);
+  }
+  #board{
+    display:grid;
+    gap:3px;
+    touch-action:manipulation;
+  }
+  .cell{
+    width:var(--cell-size); height:var(--cell-size);
+    background:linear-gradient(145deg,#1a2040,#12162c);
+    border-radius:6px;
+    display:flex; align-items:center; justify-content:center;
+    font-size:calc(var(--cell-size) * .5);
+    font-weight:700;
+    cursor:pointer;
+    border:1px solid rgba(255,255,255,.06);
+    transition:transform .12s ease, background .2s ease, box-shadow .2s ease;
+  }
+  .cell:hover{ box-shadow:0 0 8px rgba(0,240,255,.5); }
+  .cell.revealed{
+    background:linear-gradient(145deg,#0a0d1e,#070914);
+    cursor:default; transform:scale(1);
+    animation:pop .18s ease;
+    box-shadow:none;
+    border-color:rgba(255,255,255,.03);
+  }
+  @keyframes pop{ from{ transform:scale(.7); opacity:.4; } to{ transform:scale(1); opacity:1; } }
+  .cell.flagged{ animation:wiggle .25s ease; }
+  @keyframes wiggle{ 0%{transform:rotate(0);} 30%{transform:rotate(-12deg);} 60%{transform:rotate(10deg);} 100%{transform:rotate(0);} }
+  .cell.mine.revealed{ background:radial-gradient(circle, #4a0d1a, #1a0508); animation:boom .35s ease; }
+  @keyframes boom{ 0%{ transform:scale(1.4); background:var(--neon-red);} 100%{ transform:scale(1); } }
+  .cell.mine-exploded{ box-shadow:0 0 20px var(--neon-red); }
+
+  .n1{ color:#4dc4ff; } .n2{ color:#39ff8a; } .n3{ color:#ff5d5d; }
+  .n4{ color:#b06bff; } .n5{ color:#ffb04d; } .n6{ color:#4dfff2; }
+  .n7{ color:#ff4dd8; } .n8{ color:#eaeaea; }
+
+  /* ===================== MODAL OYNALAR ===================== */
+  .overlay{
+    position:fixed; inset:0; background:rgba(3,4,12,.85); backdrop-filter:blur(4px);
+    display:flex; align-items:center; justify-content:center; z-index:50;
+    animation:fadeIn .25s ease;
+  }
+  .modal{
+    background:var(--bg-panel); border-radius:20px; padding:28px 26px;
+    width:90%; max-width:380px; text-align:center;
+    border:2px solid var(--neon-cyan); box-shadow:0 0 30px rgba(0,240,255,.4);
+    animation:modalPop .3s ease;
+  }
+  @keyframes modalPop{ from{ transform:scale(.85); opacity:0;} to{ transform:scale(1); opacity:1;} }
+  .modal.lose{ border-color:var(--neon-red); box-shadow:0 0 30px rgba(255,56,96,.5); }
+  .modal.win{ border-color:var(--neon-green); box-shadow:0 0 30px rgba(57,255,138,.5); }
+  .modal h2{ font-size:1.6rem; margin:0 0 10px; }
+  .modal.win h2{ color:var(--neon-green); text-shadow:0 0 10px var(--neon-green); }
+  .modal.lose h2{ color:var(--neon-red); text-shadow:0 0 10px var(--neon-red); }
+  .modal p{ color:var(--text-dim); margin:6px 0 18px; }
+  .modal .stat-line{ color:var(--text-main); font-size:1rem; margin:4px 0; }
+
+  footer.note{ color:var(--text-dim); font-size:.75rem; margin-top:20px; text-align:center; }
+
+  /* ===================== REYTING (LEADERBOARD) ===================== */
+  .lb-tabs-row{ display:flex; gap:8px; justify-content:center; margin:4px 0; }
+  .lb-tab{
+    padding:7px 20px; border-radius:10px; border:2px solid var(--neon-cyan);
+    background:rgba(0,240,255,0.05); color:var(--neon-cyan); font-weight:700; cursor:pointer; font-size:13px;
+  }
+  .lb-tab.active{ background:var(--neon-cyan); color:#04121a; }
+  .lb-list{
+    display:flex; flex-direction:column; gap:6px; width:100%; max-width:320px; margin:0 auto;
+    max-height:30vh; overflow-y:auto;
+  }
+  .lb-row{
+    display:flex; align-items:center; gap:10px; background:rgba(255,255,255,0.04);
+    border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:7px 12px;
+  }
+  .lb-row.lb-me{ border-color:var(--neon-yellow); background:rgba(255,225,77,0.1); }
+  .lb-rank{ font-weight:800; color:var(--neon-cyan); min-width:24px; text-align:left; }
+  .lb-name{ flex:1; text-align:left; color:var(--text-main); font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lb-score{ font-weight:800; color:var(--neon-magenta); font-size:13px; }
+  .lb-empty{ color:var(--text-dim); font-size:12.5px; padding:10px 0; }
+
+  /* ===================== SOZLAMALAR ===================== */
+  .setting-row{
+    display:flex; justify-content:space-between; align-items:center;
+    padding:10px 0; border-bottom:1px solid rgba(255,255,255,.06);
+    color:var(--text-main); font-size:.95rem;
+  }
+  .switch{ position:relative; width:50px; height:26px; }
+  .switch input{ opacity:0; width:0; height:0; }
+  .slider{
+    position:absolute; cursor:pointer; inset:0; background:#2a2f4a;
+    border-radius:26px; transition:.3s;
+  }
+  .slider:before{
+    content:""; position:absolute; height:20px; width:20px; left:3px; bottom:3px;
+    background:white; border-radius:50%; transition:.3s;
+  }
+  input:checked + .slider{ background:var(--neon-purple); box-shadow:0 0 10px var(--neon-purple); }
+  input:checked + .slider:before{ transform:translateX(24px); }
+
+  /* ===================== RESPONSIV ===================== */
+  @media (max-width:480px){
+    .title-logo{ font-size:1.8rem; }
+    :root{ --cell-size:26px; }
+    .hud-item .value{ font-size:1rem; }
+    .icon-btn{ width:38px; height:38px; }
+  }
+  @media (max-width:400px){
+    :root{ --cell-size:22px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ==================== BOSH MENYU ==================== -->
+  <section id="screen-menu" class="screen">
+    <div class="title-logo">💣 MINALARNI TOP</div>
+    <div class="subtitle">Neon minalar maydonida omadingizni sinang</div>
+    <button class="neon-btn" onclick="goToDifficultySelect()">▶ O'yinni boshlash</button>
+    <button class="neon-btn magenta" onclick="showScreen('howto')">❓ Qanday o'ynaladi</button>
+    <button class="neon-btn purple" onclick="showScreen('best')">🏆 Eng yaxshi natija</button>
+    <button class="neon-btn magenta" onclick="showLeaderboardScreen()">📊 Reytinglar</button>
+    <button class="neon-btn" onclick="showScreen('settings')">⚙ Sozlamalar</button>
+    <footer class="note">Bitta HTML fayl &middot; tashqi kutubxonalarsiz</footer>
+  </section>
+
+  <!-- ==================== REYTINGLAR ==================== -->
+  <section id="screen-leaderboard" class="screen hidden">
+    <div class="title-logo" style="font-size:1.6rem;">📊 Reytinglar</div>
+    <div class="panel" style="text-align:center;">
+      <div class="lb-tabs-row" id="lb-tabs-main">
+        <div class="lb-tab active" data-scope="global">Global</div>
+        <div class="lb-tab" data-scope="group">Guruh</div>
+      </div>
+      <div class="lb-list" id="lb-list-main"></div>
+    </div>
+    <button class="neon-btn" onclick="showScreen('menu')">⬅ Bosh menyu</button>
+  </section>
+
+  <!-- ==================== QIYINCHILIK TANLASH ==================== -->
+  <section id="screen-difficulty" class="screen hidden">
+    <div class="title-logo" style="font-size:1.6rem;">Darajani tanlang</div>
+    <div class="row" style="margin-top:10px;">
+      <div class="diff-card" data-diff="easy" onclick="selectDifficulty('easy')">
+        <h3>Oson</h3>
+        <span>9 × 9 &middot; 10 mina</span>
+      </div>
+      <div class="diff-card" data-diff="medium" onclick="selectDifficulty('medium')">
+        <h3>O'rta</h3>
+        <span>16 × 16 &middot; 40 mina</span>
+      </div>
+      <div class="diff-card" data-diff="hard" onclick="selectDifficulty('hard')">
+        <h3>Qiyin</h3>
+        <span>20 × 20 &middot; 80 mina</span>
+      </div>
+    </div>
+    <button class="neon-btn" style="margin-top:22px;" onclick="startGame()">🚀 Boshlash</button>
+    <button class="neon-btn magenta" onclick="showScreen('menu')">⬅ Orqaga</button>
+  </section>
+
+  <!-- ==================== QANDAY O'YNALADI ==================== -->
+  <section id="screen-howto" class="screen hidden">
+    <div class="panel">
+      <h2>Qanday o'ynaladi</h2>
+      <p>🔹 Maydonda yashirin minalar joylashgan. Maqsad — minalarsiz barcha kataklarni ochish.</p>
+      <p>🔹 Katakni bir marta bosing — u ochiladi. Agar u yerda mina bo'lsa, o'yin tugaydi.</p>
+      <p>🔹 Katakdagi raqam — uning atrofidagi 8 ta katakda nechta mina borligini bildiradi.</p>
+      <p>🔹 Mina bor deb o'ylagan katakka bayroq (🚩) qo'yish uchun sichqonchaning o'ng tugmasini bosing yoki bayroq rejimini yoqib, katakka teging.</p>
+      <p>🔹 Agar bo'sh (raqamsiz) katak ochilsa, atrofidagi bo'sh kataklar avtomatik ravishda ochiladi.</p>
+      <p>🔹 Barcha xavfsiz kataklarni ochsangiz — g'alaba qozonasiz!</p>
+      <p>🔹 Pauza tugmasi orqali o'yinni to'xtatib, keyin davom ettirishingiz mumkin.</p>
+    </div>
+    <button class="neon-btn" onclick="showScreen('menu')">⬅ Bosh menyu</button>
+  </section>
+
+  <!-- ==================== ENG YAXSHI NATIJA ==================== -->
+  <section id="screen-best" class="screen hidden">
+    <div class="panel">
+      <h2>Eng yaxshi natijalar</h2>
+      <div class="setting-row"><span>Oson (9×9)</span><b id="best-easy" style="color:var(--neon-green)">—</b></div>
+      <div class="setting-row"><span>O'rta (16×16)</span><b id="best-medium" style="color:var(--neon-yellow)">—</b></div>
+      <div class="setting-row"><span>Qiyin (20×20)</span><b id="best-hard" style="color:var(--neon-red)">—</b></div>
+    </div>
+    <button class="neon-btn magenta" onclick="resetBestTimes()">🗑 Natijalarni tozalash</button>
+    <button class="neon-btn" onclick="showScreen('menu')">⬅ Bosh menyu</button>
+  </section>
+
+  <!-- ==================== SOZLAMALAR ==================== -->
+  <section id="screen-settings" class="screen hidden">
+    <div class="panel">
+      <h2>Sozlamalar</h2>
+      <div class="setting-row">
+        <span>🔊 Ovoz effektlari</span>
+        <label class="switch"><input type="checkbox" id="setting-sound" checked onchange="saveSettings()"><span class="slider"></span></label>
+      </div>
+      <div class="setting-row">
+        <span>🛡 Birinchi bosish xavfsiz</span>
+        <label class="switch"><input type="checkbox" id="setting-safe" checked onchange="saveSettings()"><span class="slider"></span></label>
+      </div>
+      <div class="setting-row">
+        <span>📳 Tebranish (mobil)</span>
+        <label class="switch"><input type="checkbox" id="setting-vibrate" checked onchange="saveSettings()"><span class="slider"></span></label>
+      </div>
+    </div>
+    <button class="neon-btn" onclick="showScreen('menu')">⬅ Bosh menyu</button>
+  </section>
+
+  <!-- ==================== O'YIN EKRANI ==================== -->
+  <section id="screen-game" class="screen hidden">
+    <div class="hud">
+      <div class="hud-item">
+        <span class="label">MINALAR</span>
+        <span class="value" id="hud-mines">0</span>
+      </div>
+      <div class="hud-item">
+        <span class="label">VAQT</span>
+        <span class="value" id="hud-time">00:00</span>
+      </div>
+      <div class="hud-item">
+        <span class="label">OCHILGAN</span>
+        <span class="value" id="hud-opened">0</span>
+      </div>
+      <div class="hud-controls">
+        <button class="icon-btn" id="flag-mode-btn" title="Bayroq rejimi" onclick="toggleFlagMode()">🚩</button>
+        <button class="icon-btn" id="pause-btn" title="Pauza" onclick="togglePause()">⏸</button>
+        <button class="icon-btn" title="Qayta boshlash" onclick="restartCurrentGame()">🔄</button>
+      </div>
+    </div>
+    <div id="board-wrapper">
+      <div id="board"></div>
+    </div>
+    <button class="neon-btn magenta" style="margin-top:14px;" onclick="quitToMenu()">⬅ Bosh menyuga qaytish</button>
+  </section>
+
+</div>
+
+<!-- ==================== PAUZA OYNASI ==================== -->
+<div id="overlay-pause" class="overlay hidden">
+  <div class="modal">
+    <h2 style="color:var(--neon-purple); text-shadow:0 0 10px var(--neon-purple);">⏸ Pauza</h2>
+    <p>O'yin to'xtatildi. Davom etishga tayyor bo'lganingizda tugmani bosing.</p>
+    <button class="neon-btn purple" onclick="togglePause()">▶ Davom ettirish</button>
+    <button class="neon-btn magenta" onclick="restartCurrentGame(); closePauseOverlay();">🔄 Qayta boshlash</button>
+    <button class="neon-btn" onclick="quitToMenu(); closePauseOverlay();">⬅ Bosh menyu</button>
+  </div>
+</div>
+
+<!-- ==================== G'ALABA OYNASI ==================== -->
+<div id="overlay-win" class="overlay hidden">
+  <div class="modal win">
+    <h2>🎉 G'alaba!</h2>
+    <p>Siz barcha minalarsiz kataklarni muvaffaqiyatli ochdingiz.</p>
+    <div class="stat-line">⏱ Vaqt: <b id="win-time">00:00</b></div>
+    <div class="stat-line">🏆 Eng yaxshi: <b id="win-best">00:00</b></div>
+    <div id="win-submit-status" style="min-height:16px;font-size:12px;color:#9be7ff;"></div>
+    <div class="lb-tabs-row" id="lb-tabs-win">
+      <div class="lb-tab active" data-scope="global">Global</div>
+      <div class="lb-tab" data-scope="group">Guruh</div>
+    </div>
+    <div class="lb-list" id="lb-list-win"></div>
+    <button class="neon-btn" style="margin-top:14px;" onclick="restartCurrentGame(); closeModals();">🔄 Qayta o'ynash</button>
+    <button class="neon-btn magenta" onclick="quitToMenu(); closeModals();">⬅ Bosh menyu</button>
+  </div>
+</div>
+
+<!-- ==================== MAG'LUBIYAT OYNASI ==================== -->
+<div id="overlay-lose" class="overlay hidden">
+  <div class="modal lose">
+    <h2>💥 Mag'lubiyat!</h2>
+    <p>Afsuski, minaga bosdingiz. Qayta urinib ko'ring!</p>
+    <div class="stat-line">⏱ Vaqt: <b id="lose-time">00:00</b></div>
+    <button class="neon-btn" style="margin-top:14px;" onclick="restartCurrentGame(); closeModals();">🔄 Qayta o'ynash</button>
+    <button class="neon-btn magenta" onclick="quitToMenu(); closeModals();">⬅ Bosh menyu</button>
+  </div>
+</div>
+
+<script>
+/* =========================================================================
+   MINALARNI TOP — O'YIN LOGIKASI
+   Bitta HTML fayl ichida, tashqi kutubxonalarsiz.
+   ========================================================================= */
+
+/* =========================================================================
+   TELEGRAM / REYTING (LEADERBOARD) INTEGRATSIYASI
+   Vaqt (sekund) natija sifatida yuboriladi — kamroq vaqt yaxshiroq natija.
+   ========================================================================= */
+const GAME_SLUG = "minalarni-top";
+const tg = window.Telegram?.WebApp;
+try{ tg && tg.ready && tg.ready(); }catch(e){}
+let scoreSubmitted = false;
+
+function safeChatId(){
+  try{
+    const chat = tg && tg.initDataUnsafe && tg.initDataUnsafe.chat;
+    if(chat && chat.id) return chat.id;
+    const user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if(user && user.id) return user.id;
+  }catch(e){}
+  return null;
+}
+
+function setSubmitStatus(id, text){
+  const node = document.getElementById(id);
+  if(node) node.textContent = text;
+}
+
+async function submitScore(seconds, diffKey){
+  if(!tg || !tg.initData) return;
+  if(scoreSubmitted) return;
+  const chatId = safeChatId();
+  if(!chatId) return;
+  try{
+    const res = await fetch('/api/scores', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game: GAME_SLUG, score: seconds, difficulty: diffKey, init_data: tg.initData, chat_id: chatId })
+    });
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    scoreSubmitted = true;
+    setSubmitStatus('win-submit-status', "Reytingga yuborildi ✓");
+    const tabs = document.getElementById('lb-tabs-win');
+    const activeTab = tabs && tabs.querySelector('.lb-tab.active');
+    loadLeaderboardInto(document.getElementById('lb-list-win'), activeTab ? activeTab.dataset.scope : 'global');
+  }catch(e){}
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function fetchLeaderboard(scope){
+  const chatId = safeChatId();
+  if(scope === 'group' && !chatId) return null;
+  try{
+    let url = '/api/scores?game=' + GAME_SLUG + '&scope=' + scope;
+    if(scope === 'group') url += '&chat_id=' + chatId;
+    const res = await fetch(url);
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    return Array.isArray(data) ? data : (Array.isArray(data.leaderboard) ? data.leaderboard : null);
+  }catch(e){
+    return null;
+  }
+}
+
+function renderLeaderboardInto(container, list){
+  if(!container) return;
+  if(list === null){
+    container.innerHTML = '<div class="lb-empty">Reytingni yuklab bo\'lmadi.</div>';
+    return;
+  }
+  if(list.length === 0){
+    container.innerHTML = '<div class="lb-empty">Hozircha reyting mavjud emas.</div>';
+    return;
+  }
+  const myId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? String(tg.initDataUnsafe.user.id) : null;
+  container.innerHTML = list.map((row, i) => {
+    const name = row.name || row.first_name || row.username || ("O'yinchi " + (i+1));
+    const rawScore = (row.score !== undefined) ? row.score : (row.best_score !== undefined ? row.best_score : '');
+    const sc = (typeof rawScore === 'number') ? formatTime(rawScore) : rawScore;
+    const rowId = row.user_id !== undefined ? row.user_id : (row.id !== undefined ? row.id : (row.telegram_id !== undefined ? row.telegram_id : null));
+    const isMe = myId !== null && rowId !== null && String(rowId) === myId;
+    return '<div class="lb-row' + (isMe ? ' lb-me' : '') + '">'
+      + '<span class="lb-rank">#' + (i+1) + '</span>'
+      + '<span class="lb-name">' + escapeHtml(name) + '</span>'
+      + '<span class="lb-score">' + escapeHtml(sc) + '</span>'
+      + '</div>';
+  }).join('');
+}
+
+function loadLeaderboardInto(container, scope){
+  if(!container) return;
+  container.innerHTML = '<div class="lb-empty">Yuklanmoqda...</div>';
+  fetchLeaderboard(scope || 'global').then(list => renderLeaderboardInto(container, list));
+}
+
+function setupLbTabs(tabsEl, container){
+  if(!tabsEl || !container) return;
+  const btns = tabsEl.querySelectorAll('.lb-tab');
+  btns.forEach(b => {
+    b.onclick = () => {
+      btns.forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      loadLeaderboardInto(container, b.dataset.scope);
+    };
+  });
+  const activeBtn = tabsEl.querySelector('.lb-tab.active') || btns[0];
+  loadLeaderboardInto(container, activeBtn ? activeBtn.dataset.scope : 'global');
+}
+
+/* ---------- Qiyinchilik konfiguratsiyalari ---------- */
+const DIFFICULTIES = {
+  easy:   { rows:9,  cols:9,  mines:10, label:'Oson' },
+  medium: { rows:16, cols:16, mines:40, label:"O'rta" },
+  hard:   { rows:20, cols:20, mines:80, label:'Qiyin' }
+};
+
+/* ---------- Umumiy holat (state) ---------- */
+let selectedDifficulty = 'easy';
+let game = null;          // joriy o'yin obyekti
+let timerInterval = null;
+let flagModeOn = false;
+let settings = { sound:true, safeFirstClick:true, vibrate:true };
+
+/* =========================================================================
+   EKRANLARNI BOSHQARISH
+   ========================================================================= */
+function showScreen(name){
+  document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
+  document.getElementById('screen-' + name).classList.remove('hidden');
+  if(name === 'best') renderBestTimes();
+  if(name === 'settings') loadSettingsToUI();
+}
+
+function showLeaderboardScreen(){
+  showScreen('leaderboard');
+  setupLbTabs(document.getElementById('lb-tabs-main'), document.getElementById('lb-list-main'));
+}
+
+function goToDifficultySelect(){
+  showScreen('difficulty');
+  document.querySelectorAll('.diff-card').forEach(c=>{
+    c.classList.toggle('selected', c.dataset.diff === selectedDifficulty);
+  });
+}
+
+function selectDifficulty(diff){
+  selectedDifficulty = diff;
+  document.querySelectorAll('.diff-card').forEach(c=>{
+    c.classList.toggle('selected', c.dataset.diff === diff);
+  });
+}
+
+/* =========================================================================
+   SOZLAMALAR — localStorage bilan ishlash
+   ========================================================================= */
+function loadSettings(){
+  try{
+    const saved = JSON.parse(localStorage.getItem('minesweeper_settings'));
+    if(saved) settings = Object.assign(settings, saved);
+  }catch(e){ /* sozlamalar topilmadi, standart qiymatlar ishlatiladi */ }
+}
+function saveSettings(){
+  settings.sound = document.getElementById('setting-sound').checked;
+  settings.safeFirstClick = document.getElementById('setting-safe').checked;
+  settings.vibrate = document.getElementById('setting-vibrate').checked;
+  localStorage.setItem('minesweeper_settings', JSON.stringify(settings));
+}
+function loadSettingsToUI(){
+  document.getElementById('setting-sound').checked = settings.sound;
+  document.getElementById('setting-safe').checked = settings.safeFirstClick;
+  document.getElementById('setting-vibrate').checked = settings.vibrate;
+}
+
+/* =========================================================================
+   ENG YAXSHI NATIJALAR
+   ========================================================================= */
+function getBestTime(diff){
+  const val = localStorage.getItem('minesweeper_best_' + diff);
+  return val ? parseInt(val, 10) : null;
+}
+function setBestTimeIfBetter(diff, seconds){
+  const current = getBestTime(diff);
+  if(current === null || seconds < current){
+    localStorage.setItem('minesweeper_best_' + diff, seconds);
+    return true;
+  }
+  return false;
+}
+function renderBestTimes(){
+  ['easy','medium','hard'].forEach(diff=>{
+    const el = document.getElementById('best-' + diff);
+    const t = getBestTime(diff);
+    el.textContent = t !== null ? formatTime(t) : '—';
+  });
+}
+function resetBestTimes(){
+  if(confirm("Barcha eng yaxshi natijalarni o'chirishga ishonchingiz komilmi?")){
+    ['easy','medium','hard'].forEach(d => localStorage.removeItem('minesweeper_best_' + d));
+    renderBestTimes();
+  }
+}
+
+/* =========================================================================
+   OVOZ EFFEKTLARI — Web Audio API
+   ========================================================================= */
+let audioCtx = null;
+function ensureAudio(){
+  if(!audioCtx){
+    try{ audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch(e){ audioCtx = null; }
+  }
+}
+/* type: 'click' | 'flag' | 'boom' | 'win' */
+function playSound(type){
+  if(!settings.sound) return;
+  ensureAudio();
+  if(!audioCtx) return;
+  const now = audioCtx.currentTime;
+
+  if(type === 'click'){
+    beep(600, now, 0.06, 'sine', 0.12);
+  } else if(type === 'flag'){
+    beep(880, now, 0.07, 'triangle', 0.12);
+    beep(1200, now + 0.05, 0.05, 'triangle', 0.08);
+  } else if(type === 'boom'){
+    // portlash effekti — pastlashuvchi shovqin
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.5);
+    gain.gain.setValueAtTime(0.25, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + 0.55);
+  } else if(type === 'win'){
+    [523, 659, 784, 1046].forEach((f,i)=> beep(f, now + i*0.12, 0.15, 'sine', 0.15));
+  }
+}
+function beep(freq, startAt, duration, waveType, volume){
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = waveType;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(volume, startAt);
+  gain.gain.exponentialRampToValueAtTime(0.001, startAt + duration);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(startAt); osc.stop(startAt + duration);
+}
+function vibrateDevice(pattern){
+  if(settings.vibrate && navigator.vibrate){ navigator.vibrate(pattern); }
+}
+
+/* =========================================================================
+   VAQTNI FORMATLASH
+   ========================================================================= */
+function formatTime(totalSeconds){
+  const m = Math.floor(totalSeconds / 60).toString().padStart(2,'0');
+  const s = (totalSeconds % 60).toString().padStart(2,'0');
+  return m + ':' + s;
+}
+
+/* =========================================================================
+   O'YINNI BOSHLASH
+   ========================================================================= */
+function startGame(){
+  const cfg = DIFFICULTIES[selectedDifficulty];
+  game = createGameState(cfg);
+  flagModeOn = false;
+  document.getElementById('flag-mode-btn').classList.remove('active');
+  document.getElementById('pause-btn').textContent = '⏸';
+  buildBoardDOM();
+  updateHUD();
+  showScreen('game');
+}
+
+function createGameState(cfg){
+  return {
+    rows: cfg.rows,
+    cols: cfg.cols,
+    totalMines: cfg.mines,
+    diffKey: selectedDifficulty,
+    board: null,          // 2D massiv, o'yin boshlanganda generatsiya qilinadi (xavfsiz birinchi bosish uchun)
+    revealedCount: 0,
+    flaggedCount: 0,
+    firstClickDone: false,
+    isPaused: false,
+    isOver: false,
+    seconds: 0
+  };
+}
+
+/* Bo'sh taxta yaratish (minasiz), keyinchalik minalar joylashtiriladi */
+function makeEmptyBoard(rows, cols){
+  const board = [];
+  for(let r=0; r<rows; r++){
+    const row = [];
+    for(let c=0; c<cols; c++){
+      row.push({ mine:false, revealed:false, flagged:false, adjacent:0 });
+    }
+    board.push(row);
+  }
+  return board;
+}
+
+/* Minalarni tasodifiy joylashtirish, safeR/safeC atrofida mina qo'ymaslik (xavfsiz birinchi bosish) */
+function placeMines(board, rows, cols, mineCount, safeR, safeC, safeMode){
+  const forbidden = new Set();
+  if(safeMode){
+    for(let dr=-1; dr<=1; dr++){
+      for(let dc=-1; dc<=1; dc++){
+        const nr = safeR+dr, nc = safeC+dc;
+        if(nr>=0 && nr<rows && nc>=0 && nc<cols) forbidden.add(nr+'_'+nc);
+      }
+    }
+  }
+  let placed = 0;
+  const maxCells = rows*cols;
+  while(placed < mineCount && placed < maxCells - forbidden.size){
+    const r = Math.floor(Math.random()*rows);
+    const c = Math.floor(Math.random()*cols);
+    const key = r+'_'+c;
+    if(board[r][c].mine) continue;
+    if(safeMode && forbidden.has(key)) continue;
+    board[r][c].mine = true;
+    placed++;
+  }
+  // qo'shni minalar sonini hisoblash
+  for(let r=0; r<rows; r++){
+    for(let c=0; c<cols; c++){
+      if(board[r][c].mine) continue;
+      board[r][c].adjacent = countAdjacentMines(board, rows, cols, r, c);
+    }
+  }
+}
+
+function countAdjacentMines(board, rows, cols, r, c){
+  let count = 0;
+  for(let dr=-1; dr<=1; dr++){
+    for(let dc=-1; dc<=1; dc++){
+      if(dr===0 && dc===0) continue;
+      const nr=r+dr, nc=c+dc;
+      if(nr>=0 && nr<rows && nc>=0 && nc<cols && board[nr][nc].mine) count++;
+    }
+  }
+  return count;
+}
+
+/* =========================================================================
+   TAXTA DOM YARATISH VA RENDER
+   ========================================================================= */
+function buildBoardDOM(){
+  const boardEl = document.getElementById('board');
+  boardEl.innerHTML = '';
+  boardEl.style.gridTemplateColumns = `repeat(${game.cols}, var(--cell-size))`;
+  boardEl.style.gridTemplateRows = `repeat(${game.rows}, var(--cell-size))`;
+
+  for(let r=0; r<game.rows; r++){
+    for(let c=0; c<game.cols; c++){
+      const cellEl = document.createElement('div');
+      cellEl.className = 'cell';
+      cellEl.dataset.r = r;
+      cellEl.dataset.c = c;
+
+      // sichqoncha bilan bosish (chap = ochish/bayroq rejimi, o'ng = bayroq)
+      cellEl.addEventListener('click', onCellClick);
+      cellEl.addEventListener('contextmenu', onCellRightClick);
+
+      // mobil uchun uzoq bosish orqali bayroq qo'yish
+      let pressTimer = null;
+      cellEl.addEventListener('touchstart', (e)=>{
+        pressTimer = setTimeout(()=>{
+          pressTimer = null;
+          handleFlagAction(parseInt(cellEl.dataset.r), parseInt(cellEl.dataset.c));
+        }, 480);
+      }, {passive:true});
+      cellEl.addEventListener('touchend', ()=>{
+        if(pressTimer){ clearTimeout(pressTimer); pressTimer = null; }
+      });
+      cellEl.addEventListener('touchmove', ()=>{
+        if(pressTimer){ clearTimeout(pressTimer); pressTimer = null; }
+      });
+
+      boardEl.appendChild(cellEl);
+    }
+  }
+}
+
+function renderAllCells(){
+  for(let r=0; r<game.rows; r++){
+    for(let c=0; c<game.cols; c++){
+      renderCell(r,c);
+    }
+  }
+}
+
+function renderCell(r,c){
+  const cellData = game.board[r][c];
+  const cellEl = document.querySelector(`.cell[data-r="${r}"][data-c="${c}"]`);
+  if(!cellEl) return;
+
+  cellEl.classList.toggle('revealed', cellData.revealed);
+  cellEl.classList.toggle('flagged', cellData.flagged && !cellData.revealed);
+  cellEl.classList.toggle('mine', cellData.mine);
+
+  if(cellData.revealed){
+    if(cellData.mine){
+      cellEl.textContent = '💣';
+    } else if(cellData.adjacent > 0){
+      cellEl.textContent = cellData.adjacent;
+      cellEl.className = 'cell revealed n' + cellData.adjacent;
+    } else {
+      cellEl.textContent = '';
+    }
+  } else if(cellData.flagged){
+    cellEl.textContent = '🚩';
+  } else {
+    cellEl.textContent = '';
+  }
+}
+
+/* =========================================================================
+   KATAKLARNI BOSISH HODISALARI
+   ========================================================================= */
+function onCellClick(e){
+  if(!game || game.isOver || game.isPaused) return;
+  const r = parseInt(e.currentTarget.dataset.r);
+  const c = parseInt(e.currentTarget.dataset.c);
+
+  if(flagModeOn){
+    handleFlagAction(r,c);
+  } else {
+    handleRevealAction(r,c);
+  }
+}
+
+function onCellRightClick(e){
+  e.preventDefault();
+  if(!game || game.isOver || game.isPaused) return;
+  const r = parseInt(e.currentTarget.dataset.r);
+  const c = parseInt(e.currentTarget.dataset.c);
+  handleFlagAction(r,c);
+}
+
+function handleFlagAction(r,c){
+  const cell = game.board ? game.board[r][c] : null;
+  if(!cell || cell.revealed) return;
+  cell.flagged = !cell.flagged;
+  game.flaggedCount += cell.flagged ? 1 : -1;
+  renderCell(r,c);
+  updateHUD();
+  playSound('flag');
+  vibrateDevice(20);
+}
+
+function handleRevealAction(r,c){
+  // Birinchi bosishda taxtani generatsiya qilamiz (xavfsiz rejim uchun)
+  if(!game.firstClickDone){
+    game.board = makeEmptyBoard(game.rows, game.cols);
+    placeMines(game.board, game.rows, game.cols, game.totalMines, r, c, settings.safeFirstClick);
+    game.firstClickDone = true;
+    startTimer();
+  }
+
+  const cell = game.board[r][c];
+  if(cell.revealed || cell.flagged) return;
+
+  if(cell.mine){
+    revealMineHit(r,c);
+    return;
+  }
+
+  floodReveal(r,c);
+  renderAllCells();
+  updateHUD();
+  playSound('click');
+  vibrateDevice(15);
+  checkWinCondition();
+}
+
+/* Zanjirli ochish (flood fill) — bo'sh kataklar atrofini avtomatik ochadi */
+function floodReveal(startR, startC){
+  const stack = [[startR, startC]];
+  while(stack.length){
+    const [r,c] = stack.pop();
+    const cell = game.board[r][c];
+    if(cell.revealed || cell.flagged) continue;
+    cell.revealed = true;
+    game.revealedCount++;
+    if(cell.adjacent === 0 && !cell.mine){
+      for(let dr=-1; dr<=1; dr++){
+        for(let dc=-1; dc<=1; dc++){
+          if(dr===0 && dc===0) continue;
+          const nr=r+dr, nc=c+dc;
+          if(nr>=0 && nr<game.rows && nc>=0 && nc<game.cols){
+            const ncell = game.board[nr][nc];
+            if(!ncell.revealed && !ncell.flagged) stack.push([nr,nc]);
+          }
+        }
+      }
+    }
+  }
+}
+
+function revealMineHit(r,c){
+  game.board[r][c].revealed = true;
+  game.isOver = true;
+  stopTimer();
+  // barcha minalarni ko'rsatish
+  for(let rr=0; rr<game.rows; rr++){
+    for(let cc=0; cc<game.cols; cc++){
+      if(game.board[rr][cc].mine) game.board[rr][cc].revealed = true;
+    }
+  }
+  renderAllCells();
+  const hitEl = document.querySelector(`.cell[data-r="${r}"][data-c="${c}"]`);
+  if(hitEl) hitEl.classList.add('mine-exploded');
+  playSound('boom');
+  vibrateDevice([80,40,80]);
+  setTimeout(()=> showLoseModal(), 400);
+}
+
+function checkWinCondition(){
+  const totalCells = game.rows * game.cols;
+  const safeCells = totalCells - game.totalMines;
+  if(game.revealedCount >= safeCells){
+    game.isOver = true;
+    stopTimer();
+    // qolgan barcha minalarga avtomatik bayroq qo'yish
+    for(let r=0; r<game.rows; r++){
+      for(let c=0; c<game.cols; c++){
+        if(game.board[r][c].mine) game.board[r][c].flagged = true;
+      }
+    }
+    game.flaggedCount = game.totalMines;
+    renderAllCells();
+    updateHUD();
+    playSound('win');
+    vibrateDevice([40,30,40,30,40]);
+    setTimeout(()=> showWinModal(), 300);
+  }
+}
+
+/* =========================================================================
+   HUD (mina, vaqt, ochilgan kataklar) YANGILASH
+   ========================================================================= */
+function updateHUD(){
+  const remainingMines = game.totalMines - game.flaggedCount;
+  document.getElementById('hud-mines').textContent = remainingMines;
+  document.getElementById('hud-opened').textContent = game.revealedCount;
+  document.getElementById('hud-time').textContent = formatTime(game.seconds);
+}
+
+/* =========================================================================
+   TAYMER
+   ========================================================================= */
+function startTimer(){
+  stopTimer();
+  timerInterval = setInterval(()=>{
+    if(!game.isPaused && !game.isOver){
+      game.seconds++;
+      updateHUD();
+    }
+  }, 1000);
+}
+function stopTimer(){
+  if(timerInterval){ clearInterval(timerInterval); timerInterval = null; }
+}
+
+/* =========================================================================
+   BAYROQ REJIMI (mobil uchun qulay tugma)
+   ========================================================================= */
+function toggleFlagMode(){
+  flagModeOn = !flagModeOn;
+  document.getElementById('flag-mode-btn').classList.toggle('active', flagModeOn);
+}
+
+/* =========================================================================
+   PAUZA / DAVOM ETTIRISH
+   ========================================================================= */
+function togglePause(){
+  if(!game || game.isOver) return;
+  game.isPaused = !game.isPaused;
+  document.getElementById('pause-btn').textContent = game.isPaused ? '▶' : '⏸';
+  if(game.isPaused){
+    document.getElementById('overlay-pause').classList.remove('hidden');
+  } else {
+    closePauseOverlay();
+  }
+}
+function closePauseOverlay(){
+  document.getElementById('overlay-pause').classList.add('hidden');
+}
+
+/* =========================================================================
+   QAYTA BOSHLASH / MENYUGA QAYTISH
+   ========================================================================= */
+function restartCurrentGame(){
+  stopTimer();
+  startGame();
+}
+function quitToMenu(){
+  stopTimer();
+  game = null;
+  showScreen('menu');
+}
+
+/* =========================================================================
+   MODAL OYNALARNI BOSHQARISH
+   ========================================================================= */
+function showWinModal(){
+  document.getElementById('win-time').textContent = formatTime(game.seconds);
+  const improved = setBestTimeIfBetter(game.diffKey, game.seconds);
+  const best = getBestTime(game.diffKey);
+  document.getElementById('win-best').textContent = formatTime(best) + (improved ? '  🎊 Yangi rekord!' : '');
+  document.getElementById('overlay-win').classList.remove('hidden');
+
+  // Leaderboard: submit completion time and show tabbed rankings.
+  scoreSubmitted = false;
+  setSubmitStatus('win-submit-status', '');
+  submitScore(game.seconds, game.diffKey);
+  setupLbTabs(document.getElementById('lb-tabs-win'), document.getElementById('lb-list-win'));
+}
+function showLoseModal(){
+  document.getElementById('lose-time').textContent = formatTime(game.seconds);
+  document.getElementById('overlay-lose').classList.remove('hidden');
+}
+function closeModals(){
+  document.getElementById('overlay-win').classList.add('hidden');
+  document.getElementById('overlay-lose').classList.add('hidden');
+}
+
+/* =========================================================================
+   ISHGA TUSHIRISH
+   ========================================================================= */
+window.addEventListener('load', ()=>{
+  loadSettings();
+});
+</script>
+</body>
+</html>
