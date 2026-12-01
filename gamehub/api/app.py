@@ -1,5 +1,6 @@
 """FastAPI application — serves WebApp static files and REST API."""
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -19,7 +20,7 @@ app = FastAPI(title="Mini O'yinlar", version="2.0.0", docs_url=None, redoc_url=N
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "HEAD", "POST"],
     allow_headers=["*"],
 )
 
@@ -55,7 +56,7 @@ def _parse_start_param(start_param: str) -> tuple[str, str]:
     return start_param, ""
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def serve_landing(request: Request):
     """Landing page for the BotFather-registered Mini App root URL.
 
@@ -122,7 +123,7 @@ _NOT_FOUND_HTML = """<!DOCTYPE html>
 </html>"""
 
 
-@app.get("/games/{slug}")
+@app.api_route("/games/{slug}", methods=["GET", "HEAD"])
 async def serve_game(slug: str):
     """Return the HTML game file for the given slug, or a friendly 404 page."""
     # Basic slug safety: only allow alphanumeric, dash, underscore
@@ -159,29 +160,39 @@ app.include_router(recorder_router.router)
 # Health check  GET /health
 # ---------------------------------------------------------------------------
 
-@app.get("/health")
-async def health() -> JSONResponse:
-    """Production health check.
+# UptimeRobot (free plan) and Render's own checker may use HEAD instead of GET.
+# FastAPI's @app.get() answers HEAD with 405, which UptimeRobot reports as
+# "down" — so every liveness route must accept both methods.
 
-    Probes both asyncpg pools with a lightweight SELECT 1 (2-second timeout).
-    Returns 200 {"status":"ok"} when both pools are reachable.
-    Returns 503 {"status":"degraded",...} if either pool fails — Render will
-    restart the instance when this endpoint returns non-2xx.
+async def _probe(fn) -> bool:
+    """Run a DB ping with a hard 3s cap (Neon cold starts can be slow)."""
+    try:
+        return bool(await asyncio.wait_for(fn(), timeout=3))
+    except Exception:
+        return False
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/ping", methods=["GET", "HEAD"])
+async def health() -> JSONResponse:
+    """Liveness check for Render + UptimeRobot.
+
+    Always answers 200 as long as the web server itself is running. DB status
+    is reported for information only: a sleeping/cold Neon database must NOT
+    turn this into a 503, otherwise Render restarts the instance in a loop and
+    UptimeRobot flags the service as down.
     """
     from database.game_db   import ping as ping_game
     from database.global_db import ping as ping_global
 
-    game_ok   = await ping_game()
-    global_ok = await ping_global()
+    game_ok, global_ok = await asyncio.gather(_probe(ping_game), _probe(ping_global))
 
     payload = {
-        "status":    "ok" if (game_ok and global_ok) else "degraded",
+        "status":    "ok",
         "game_db":   "ok" if game_ok   else "unreachable",
         "global_db": "ok" if global_ok else "unreachable",
     }
+    if not (game_ok and global_ok):
+        logger.warning("Health check: DB not reachable yet: %s", payload)
 
-    status_code = 200 if (game_ok and global_ok) else 503
-    if status_code != 200:
-        logger.warning("Health check degraded: %s", payload)
-
-    return JSONResponse(content=payload, status_code=status_code)
+    return JSONResponse(content=payload, status_code=200)
