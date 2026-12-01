@@ -38,6 +38,7 @@ from database import init_databases, close_global_pool, close_game_pool
 from bot.router import main_router
 from bot.commands import register_commands
 from services.group_notify import set_bot
+from services.reklama_service import reklama
 from api.app import app as fastapi_app
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
@@ -134,9 +135,14 @@ async def main() -> None:
             name="bot-polling",
         )
 
+    if not bot_disabled:
+        # Reklama: restartdan keyin avtomatik davom etadi (agar yoqilgan bo'lsa)
+        asyncio.create_task(reklama.resume(), name="reklama-resume")
+
     async def _shutdown_watcher() -> None:
         """Wait for shutdown signal then stop both services in order."""
         await shutdown_event.wait()
+        await reklama.shutdown()
         logger.info("Stopping uvicorn...")
         server.should_exit = True
 

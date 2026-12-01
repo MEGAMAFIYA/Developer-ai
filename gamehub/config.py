@@ -24,6 +24,12 @@ class Config:
 
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
 
+    # 📢 Reklama — botga ulangan Telegram akkaunt (Telethon user-session).
+    # my.telegram.org dan API_ID/API_HASH oling; TG_SESSION ni tools/make_session.py beradi.
+    TG_API_ID: int = int(os.getenv("TG_API_ID", "0") or "0")
+    TG_API_HASH: str = os.getenv("TG_API_HASH", "")
+    TG_SESSION: str = os.getenv("TG_SESSION", "")
+
     # AI Developer — provider, model and key (all optional; empty = disabled)
     AI_PROVIDER: str = os.getenv("AI_PROVIDER", "")   # openai | openrouter | gemini | claude | deepseek
     AI_MODEL: str    = os.getenv("AI_MODEL", "")       # e.g. gpt-4o, gemini-1.5-pro, claude-3-5-sonnet

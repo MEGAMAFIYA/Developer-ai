@@ -28,6 +28,13 @@ DEV_LOGS     = "dev:logs"
 DEV_BACKUP   = "dev:backup"
 
 DEV_PROJECT_MANAGER = "dev:pm"
+DEV_REKLAMA = "dev:reklama"
+
+# ── Reklama sub-actions ───────────────────────────────────────────────────────
+DEV_REKLAMA_START  = "dev:reklama:start"
+DEV_REKLAMA_STOP   = "dev:reklama:stop"
+DEV_REKLAMA_NOW    = "dev:reklama:now"
+DEV_REKLAMA_CANCEL = "dev:reklama:cancel"
 
 # ── Log Manager sub-actions ───────────────────────────────────────────────────
 DEV_LOG_VIEW     = "dev:log:view"
@@ -141,4 +148,5 @@ ALL_MODULE_CALLBACKS = (
     DEV_LOGS,
     DEV_BACKUP,
     DEV_PROJECT_MANAGER,
+    DEV_REKLAMA,
 )

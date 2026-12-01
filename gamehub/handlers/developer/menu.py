@@ -45,7 +45,9 @@ MENU_TEXT = (
     "ko'rinishida zaxira nusxalash.\n\n"
     "📦 <b>Project Manager</b> — butun loyiha kodini (GitHub'dan) "
     "ko'rish, fayl/matn bo'yicha qidirish, vaqtinchalik fayllarni "
-    "tozalash va to'liq loyihani ZIP qilib eksport qilish."
+    "tozalash va to'liq loyihani ZIP qilib eksport qilish.\n\n"
+    "📢 <b>Reklama</b> — ulangan Telegram akkaunt orqali guruhga "
+    "o'yinlarni belgilangan vaqtda navbat bilan tashlab turish."
 )
 
 

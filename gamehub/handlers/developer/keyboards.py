@@ -8,7 +8,7 @@ from handlers.developer.callbacks import (
     DEV_MENU, DEV_CLOSE,
     DEV_GAMES, DEV_AI, DEV_COMMANDS, DEV_FILES,
     DEV_DATABASE, DEV_STATS, DEV_GITHUB, DEV_SETTINGS,
-    DEV_TEST, DEV_LOGS, DEV_BACKUP, DEV_PROJECT_MANAGER,
+    DEV_TEST, DEV_LOGS, DEV_BACKUP, DEV_PROJECT_MANAGER, DEV_REKLAMA,
 )
 
 
@@ -27,6 +27,7 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
         (DEV_LOGS,            "📜 Loglar"),
         (DEV_BACKUP,          "🔄 Backup"),
         (DEV_PROJECT_MANAGER, "📦 Project Manager"),
+        (DEV_REKLAMA,         "📢 Reklama"),
     ]
 
     # Pair up into 2-column rows; last item gets its own row if odd count
