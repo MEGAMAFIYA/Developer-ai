@@ -558,6 +558,57 @@ async def notify_play(
         logger.warning("[REKLAMA] notify_play failed: %s", exc)
 
 
+async def notify_join(
+    *,
+    ad_param: str,
+    user_id: int,
+    username: str,
+    first_name: str,
+) -> None:
+    """Reklamadagi "Botga o'tish" tugmasi orqali /start bosgan odam haqida
+    adminga xabar beradi (har bir foydalanuvchi/guruh uchun bir marta).
+    Never raises."""
+    try:
+        m = re.fullmatch(r"ad_(\d+)", ad_param or "")
+        if not m or not config.ADMIN_ID:
+            return
+        group_id = -int(m.group(1))
+
+        await reklama.load_saved()
+        job = reklama.groups.get(group_id)
+        if job is None:
+            return
+
+        key = f"reklama_joined:{group_id}:{user_id}"
+        if await get_setting(key):
+            return
+        await set_setting(key, "1")
+
+        from services.group_notify import _get_bot
+        bot = _get_bot()
+        if bot is None:
+            return
+
+        shown = html_escape(first_name or username or f"ID:{user_id}")
+        if username:
+            who = f'<a href="https://t.me/{html_escape(username)}">@{html_escape(username)}</a>'
+        else:
+            who = f'<a href="tg://user?id={user_id}">{shown}</a>'
+
+        now = datetime.now(_TASHKENT).strftime("%H:%M")
+        await bot.send_message(
+            config.ADMIN_ID,
+            "✅ <b>A'zo qo'shildi</b>\n"
+            f"👥 Guruh: <b>{html_escape(job.title)}</b>\n"
+            f"👤 Foydalanuvchi: {who}\n"
+            f"🕐 Soat: {now}",
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    except Exception as exc:
+        logger.warning("[REKLAMA] notify_join failed: %s", exc)
+
+
 def html_escape(text: str) -> str:
     import html
     return html.escape(str(text))

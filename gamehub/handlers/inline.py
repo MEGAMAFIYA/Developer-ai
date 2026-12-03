@@ -99,7 +99,11 @@ def _build_keyboard(
 
     # Reklama orqali guruhga tushgan o'yinlarda botga o'tish tugmasi ham chiqadi.
     if ad_chat_id:
-        bot_url = f"https://t.me/{config.BOT_USERNAME.lstrip('@')}"
+        # start parametri guruh ID sini olib boradi: ad_<id> (minussiz).
+        bot_url = (
+            f"https://t.me/{config.BOT_USERNAME.lstrip('@')}"
+            f"?start=ad_{abs(ad_chat_id)}"
+        )
         rows.append([InlineKeyboardButton(text="🤖 Botga o'tish", url=bot_url)])
 
     return InlineKeyboardMarkup(inline_keyboard=rows)
