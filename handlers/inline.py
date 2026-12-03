@@ -95,9 +95,14 @@ def _build_keyboard(
     start_param = f"{slug}__{ad_chat_id if ad_chat_id else user_id}"
     url = f"https://t.me/{config.BOT_USERNAME}/play?startapp={start_param}"
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🎮 O'ynash", url=url)]]
-    )
+    rows = [[InlineKeyboardButton(text="🎮 O'ynash", url=url)]]
+
+    # Reklama orqali guruhga tushgan o'yinlarda botga o'tish tugmasi ham chiqadi.
+    if ad_chat_id:
+        bot_url = f"https://t.me/{config.BOT_USERNAME.lstrip('@')}"
+        rows.append([InlineKeyboardButton(text="🤖 Botga o'tish", url=bot_url)])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _build_caption(name: str, description: str) -> str:

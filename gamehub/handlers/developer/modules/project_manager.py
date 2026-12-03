@@ -153,6 +153,23 @@ def _back(callback: str = DEV_PROJECT_MANAGER) -> InlineKeyboardMarkup:
     ]])
 
 
+async def _repo_label() -> str:
+    """Joriy loyiha (repository) nomi: owner/repo@branch."""
+    try:
+        return await get_project_provider().repository_label()
+    except Exception:
+        return "(aniqlanmadi)"
+
+
+def _zip_filename(label: str) -> str:
+    """Arxiv nomiga repository nomini qo'shadi: <repo>_<branch>_YYYYMMDD_HHMMSS.zip"""
+    repo_part = label.split("/", 1)[-1]
+    repo, _, branch = repo_part.partition("@")
+    base = "_".join(p for p in (repo, branch) if p) or "github_export"
+    base = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in base)
+    return f"{base}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+
+
 async def _entries():
     return await get_project_provider().tree()
 
@@ -191,8 +208,10 @@ async def cb_pm_main(q: CallbackQuery, state: FSMContext) -> None:
         return
     await state.clear()
     await q.answer()
+    repo = await _repo_label()
     await q.message.edit_text(
         "📦 <b>Project Manager</b>\n\n"
+        f"<b>Loyiha:</b> <code>{repo}</code>\n\n"
         "GitHub repository manbasi bilan ishlaydi.\n\n"
         "• Ma'lumot — repo statistikasi va runtime metadata\n"
         "• Statistika — fayllar turi bo'yicha\n"
@@ -361,12 +380,15 @@ async def cb_pm_export_preview(q: CallbackQuery, state: FSMContext) -> None:
         return
     try:
         entries = [entry for entry in await _entries() if entry.kind == "file"]
-        zip_name = f"github_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
-        await state.update_data(zip_name=zip_name)
+        repo = await _repo_label()
+        zip_name = _zip_filename(repo)
+        await state.update_data(zip_name=zip_name, repo=repo)
         await state.set_state(PMConfirmStates.confirm_export)
         await q.answer()
         await q.message.edit_text(
-            f"📦 <b>GitHub ZIP eksport</b>\n\nFayllar: <b>{len(entries):,}</b>\n"
+            f"📦 <b>GitHub ZIP eksport</b>\n\n"
+            f"<b>Loyiha:</b> <code>{repo}</code>\n"
+            f"Fayllar: <b>{len(entries):,}</b>\n"
             f"Arxiv: <code>{zip_name}</code>\n\nTasdiqlaysizmi?",
             reply_markup=_confirm_kb(DEV_PM_EXPORT_OK), parse_mode="HTML",
         )
@@ -382,15 +404,21 @@ async def cb_pm_export_confirm(q: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     await state.clear()
     await q.answer()
-    await q.message.edit_text("⏳ GitHub ZIP yaratilmoqda...")
+    repo = data.get("repo") or await _repo_label()
+    await q.message.edit_text(
+        f"⏳ <code>{repo}</code> ZIP yaratilmoqda...", parse_mode="HTML"
+    )
     try:
         raw = await get_project_provider().export_zip()
         filename = data.get("zip_name", "github_export.zip")
         await q.message.answer_document(
             BufferedInputFile(raw, filename=filename),
-            caption=f"📦 {filename} | {_fmt_size(len(raw))}",
+            caption=f"📦 <b>Loyiha:</b> <code>{repo}</code>\n{filename} | {_fmt_size(len(raw))}",
+            parse_mode="HTML",
         )
-        await q.message.edit_text("✅ GitHub eksport tayyor.", reply_markup=_back(), parse_mode="HTML")
-        await log_action(q.from_user.id, "PM_EXPORT", filename, f"bytes={len(raw)}")
+        await q.message.edit_text(
+            f"✅ <code>{repo}</code> eksporti tayyor.", reply_markup=_back(), parse_mode="HTML"
+        )
+        await log_action(q.from_user.id, "PM_EXPORT", repo, f"{filename} bytes={len(raw)}")
     except Exception as exc:
         await q.message.edit_text(f"❌ Eksport xatosi: <code>{exc}</code>", reply_markup=_back(), parse_mode="HTML")

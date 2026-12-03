@@ -161,12 +161,13 @@ async def cb_proj_backup_start(q: CallbackQuery, state: FSMContext) -> None:
     if not await _guard_cb(q):
         return
     entries = [e for e in await get_project_provider().tree() if e.kind == "file"]
+    repo = await get_project_provider().repository_label()
     name = f"github_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
-    await state.update_data(zip_name=name, count=len(entries))
+    await state.update_data(zip_name=name, count=len(entries), repo=repo)
     await state.set_state(ProjStates.confirming)
     await q.answer()
     await q.message.edit_text(
-        f"<b>GitHub backup — preview</b>\n\nFayllar: {len(entries)}\nArxiv: <code>{name}</code>\n\nTasdiqlaysizmi?",
+        f"<b>GitHub backup — preview</b>\n\nLoyiha: <code>{_esc(repo)}</code>\nFayllar: {len(entries)}\nArxiv: <code>{name}</code>\n\nTasdiqlaysizmi?",
         reply_markup=_confirm_kb(), parse_mode="HTML",
     )
 
@@ -181,7 +182,7 @@ async def cb_proj_backup_confirm(q: CallbackQuery, state: FSMContext) -> None:
     try:
         raw = await get_project_provider().export_zip()
         name = data.get("zip_name", "github_backup.zip")
-        await q.message.answer_document(BufferedInputFile(raw, filename=name), caption=f"📦 {name} ({len(raw):,} B)")
+        await q.message.answer_document(BufferedInputFile(raw, filename=name), caption=f"📦 {_esc(data.get('repo', ''))}\n{name} ({len(raw):,} B)", parse_mode="HTML")
         await q.message.edit_text("✅ GitHub backup tayyor.", reply_markup=_back_kb(), parse_mode="HTML")
         await log_action(q.from_user.id, "PROJ_BACKUP", name, f"bytes={len(raw)}")
     except Exception as exc:
