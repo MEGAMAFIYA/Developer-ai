@@ -21,6 +21,7 @@ from database.game_db import (
 from database.global_db import get_game_by_slug
 from services.diamond_service import award_for_score
 from services.group_notify import announce_score
+from services.reklama_service import notify_play
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -239,6 +240,20 @@ async def post_score(payload: ScorePayload) -> dict:
     )
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
+
+    # Reklama guruhida o'ynalgan bo'lsa — adminga xabar.
+    ad_task = asyncio.create_task(
+        notify_play(
+            chat_id    = chat_id,
+            user_id    = user_id,
+            username   = username,
+            first_name = first_name,
+            game_name  = (game_row or {}).get("name") or game_slug,
+            score      = payload.score,
+        )
+    )
+    _bg_tasks.add(ad_task)
+    ad_task.add_done_callback(_bg_tasks.discard)
 
     return {
         "ok":            True,

@@ -21,6 +21,7 @@ just-sent text message into the real photo/GIF/video with
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from aiogram import Bot, Router
@@ -39,6 +40,7 @@ from aiogram.types import (
 from database.global_db import get_all_games, get_game_by_slug
 from config import config
 from services.poster_service import get_or_create_poster
+from services.reklama_service import reklama
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +71,28 @@ def _public_url(local_or_remote: str) -> str:
     return ""
 
 
-def _build_keyboard(slug: str, user_id: int) -> InlineKeyboardMarkup:
-    start_param = f"{slug}__{user_id}"
+# Reklama (Telethon) so'rovi oxiriga guruh belgisini qo'shadi: "slug #ad-1001234567890".
+# Shu orqali "O'ynash" tugmasiga guruh ID si yoziladi va o'yin natijasi qaysi
+# reklama guruhidan kelganini bilamiz.
+_AD_TAG_RE = re.compile(r"\s*#ad(-?\d+)\s*$")
+
+
+async def _split_ad_tag(raw_query: str) -> tuple[str, int | None]:
+    """So'rovdan reklama belgisini ajratadi. Faqat ro'yxatdagi reklama
+    guruhlari uchun belgi qabul qilinadi."""
+    m = _AD_TAG_RE.search(raw_query or "")
+    if not m:
+        return raw_query, None
+    query = raw_query[: m.start()]
+    gid = int(m.group(1))
+    await reklama.load_saved()
+    return query, (gid if gid in reklama.groups else None)
+
+
+def _build_keyboard(
+    slug: str, user_id: int, ad_chat_id: int | None = None
+) -> InlineKeyboardMarkup:
+    start_param = f"{slug}__{ad_chat_id if ad_chat_id else user_id}"
     url = f"https://t.me/{config.BOT_USERNAME}/play?startapp={start_param}"
 
     return InlineKeyboardMarkup(
@@ -110,7 +132,8 @@ async def _thumbnail_url_for(raw_image_url: str, suffix: str) -> str:
 
 @router.inline_query()
 async def inline_games(inline_query: InlineQuery) -> None:
-    query = (inline_query.query or "").strip().lower()
+    query, ad_chat_id = await _split_ad_tag(inline_query.query or "")
+    query = query.strip().lower()
 
     games = await get_all_games(only_active=True)
 
@@ -132,7 +155,7 @@ async def inline_games(inline_query: InlineQuery) -> None:
         name = str(game.get("name") or slug)
         description = str(game.get("description") or "")
 
-        keyboard = _build_keyboard(slug, inline_query.from_user.id)
+        keyboard = _build_keyboard(slug, inline_query.from_user.id, ad_chat_id)
         caption = _build_caption(name, description)
 
         raw_image_url = str(game.get("image_url") or "").strip()
@@ -190,7 +213,8 @@ async def on_game_chosen(chosen: ChosenInlineResult, bot: Bot) -> None:
     name = str(game.get("name") or slug)
     description = str(game.get("description") or "")
     caption = _build_caption(name, description)
-    keyboard = _build_keyboard(slug, chosen.from_user.id)
+    _, ad_chat_id = await _split_ad_tag(chosen.query or "")
+    keyboard = _build_keyboard(slug, chosen.from_user.id, ad_chat_id)
 
     raw_image_url = str(game.get("image_url") or "").strip()
     suffix = Path(raw_image_url.split("?", 1)[0]).suffix.lower()

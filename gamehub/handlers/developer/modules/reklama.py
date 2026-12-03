@@ -4,15 +4,18 @@ Oqim
 ────
 1. Admin «📢 Reklama» ni bosadi.
 2. «▶️ Boshlash» → bot guruh ID sini so'raydi.
-3. Admin ID yuboradi → ulangan Telegram akkaunt guruhni topadi.
+3. Admin bitta yoki bir nechta ID yuboradi (har qatorga bittadan) →
+   ulangan Telegram akkaunt guruhlarni topadi.
 4. Bot necha daqiqada bir o'yin tashlash kerakligini so'raydi.
-5. Faol o'yinlar guruhga navbat bilan, aylanma tartibda tashlanadi.
+5. Faol o'yinlar har guruhga alohida, navbat bilan (aylanma tartibda) tashlanadi.
+6. Guruhlarni alohida yoqish/o'chirish va o'chirib tashlash mumkin.
 """
 
 from __future__ import annotations
 
 import html
 import logging
+import re
 
 from aiogram import Bot, Router
 from aiogram.filters import StateFilter
@@ -32,6 +35,9 @@ from handlers.developer.callbacks import (
     DEV_REKLAMA_STOP,
     DEV_REKLAMA_NOW,
     DEV_REKLAMA_CANCEL,
+    DEV_REKLAMA_TOGGLE,
+    DEV_REKLAMA_DEL,
+    DEV_REKLAMA_ALL_ON,
 )
 from handlers.developer.modules.ai.action_log import log_action
 from services.reklama_service import (
@@ -67,15 +73,27 @@ async def _guard(q: CallbackQuery) -> bool:
 
 def _menu_kb() -> InlineKeyboardMarkup:
     rows = []
-    if reklama.running:
+    for g in reklama.groups.values():
+        icon = "🟢" if g.running else "⚪️"
         rows.append([
-            InlineKeyboardButton(text="⏹ To'xtatish", callback_data=DEV_REKLAMA_STOP),
-            InlineKeyboardButton(text="📨 Hozir yuborish", callback_data=DEV_REKLAMA_NOW),
+            InlineKeyboardButton(
+                text=f"{icon} {g.title[:22]} · {g.interval} daq",
+                callback_data=f"{DEV_REKLAMA_TOGGLE}{g.id}",
+            ),
+            InlineKeyboardButton(text="🗑", callback_data=f"{DEV_REKLAMA_DEL}{g.id}"),
         ])
-        rows.append([InlineKeyboardButton(text="🔁 Guruh/vaqtni o'zgartirish", callback_data=DEV_REKLAMA_START)])
-    else:
-        rows.append([InlineKeyboardButton(text="▶️ Boshlash", callback_data=DEV_REKLAMA_START)])
-        rows.append([InlineKeyboardButton(text="📨 Hozir yuborish (sinov)", callback_data=DEV_REKLAMA_NOW)])
+    rows.append([InlineKeyboardButton(text="➕ Guruh qo'shish", callback_data=DEV_REKLAMA_START)])
+    if reklama.groups:
+        if reklama.running:
+            rows.append([
+                InlineKeyboardButton(text="⏹ Hammasini to'xtatish", callback_data=DEV_REKLAMA_STOP),
+                InlineKeyboardButton(text="📨 Hozir yuborish", callback_data=DEV_REKLAMA_NOW),
+            ])
+        else:
+            rows.append([
+                InlineKeyboardButton(text="▶️ Hammasini boshlash", callback_data=DEV_REKLAMA_ALL_ON),
+                InlineKeyboardButton(text="📨 Hozir (sinov)", callback_data=DEV_REKLAMA_NOW),
+            ])
     rows.append([
         InlineKeyboardButton(text="🔄 Yangilash", callback_data=DEV_REKLAMA),
         InlineKeyboardButton(text="⬅️ Orqaga", callback_data="dev:menu"),
@@ -98,28 +116,31 @@ async def _status_text() -> str:
         acc = "🟢 Sozlangan"
 
     state = "🟢 Ishlayapti" if reklama.running else "⚪️ To'xtatilgan"
-    group = (
-        f"{html.escape(reklama.group_title)} <code>{reklama.group_id}</code>"
-        if reklama.group_id else "—"
-    )
-    every = f"{reklama.interval_min} daqiqa" if reklama.interval_min else "—"
-    last = html.escape(reklama.last_game) if reklama.last_game else "—"
-    err = (
-        f"\n⚠️ Oxirgi xato: <code>{html.escape(reklama.last_error)}</code>"
-        if reklama.last_error else ""
-    )
+
+    if reklama.groups:
+        lines = []
+        for g in reklama.groups.values():
+            icon = "🟢" if g.running else "⚪️"
+            line = (
+                f"{icon} {html.escape(g.title)} <code>{g.id}</code> — "
+                f"har {g.interval} daq, {g.sent_count} ta"
+            )
+            if g.last_error:
+                line += f"\n    ⚠️ <code>{html.escape(g.last_error)}</code>"
+            lines.append(line)
+        groups = "\n".join(lines)
+    else:
+        groups = "—"
 
     return (
         "📢 <b>Reklama</b>\n\n"
-        "Ulangan Telegram akkaunt orqali guruhga o'yinlarni navbat bilan "
+        "Ulangan Telegram akkaunt orqali guruhlarga o'yinlarni navbat bilan "
         "(@bot orqali) tashlab turadi.\n\n"
         f"👤 Akkaunt: {acc}\n"
         f"📍 Holat: {state}\n"
-        f"👥 Guruh: {group}\n"
-        f"⏱ Oraliq: {every}\n"
-        f"📨 Yuborilgan: {reklama.sent_count} ta\n"
-        f"🎮 Oxirgi o'yin: {last}"
-        f"{err}"
+        f"📨 Jami yuborilgan: {reklama.sent_count} ta\n\n"
+        f"👥 <b>Guruhlar ({len(reklama.groups)}):</b>\n{groups}\n\n"
+        "Guruh nomini bosing — yoqish/o'chirish, 🗑 — ro'yxatdan olib tashlash."
     )
 
 
@@ -174,11 +195,14 @@ async def cb_start(q: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     _attach_notifier(bot, q.from_user.id)
     await state.set_state(ReklamaFSM.waiting_group)
     await q.message.edit_text(
-        "📢 <b>Reklama — guruh</b>\n\n"
+        "📢 <b>Reklama — guruh qo'shish</b>\n\n"
         "Guruh <b>ID</b> sini yuboring.\n"
         "Masalan: <code>-1001234567890</code>\n"
         "(@username yoki t.me havola ham bo'ladi)\n\n"
-        "ℹ️ Ulangan Telegram akkaunt shu guruhga a'zo bo'lishi va "
+        "➕ <b>Bir nechta guruh</b> qo'shish uchun har birini yangi qatordan "
+        "(yoki vergul bilan) yozing:\n"
+        "<code>-1001111111111\n-1002222222222\n@guruh_nomi</code>\n\n"
+        "ℹ️ Ulangan Telegram akkaunt shu guruhlarga a'zo bo'lishi va "
         "yozish huquqiga ega bo'lishi kerak.",
         reply_markup=_cancel_kb(),
         parse_mode="HTML",
@@ -190,31 +214,44 @@ async def msg_group(message: Message, state: FSMContext) -> None:
     if not _is_admin(message.from_user.id):
         return
 
-    raw = (message.text or "").strip()
-    wait = await message.answer("🔎 Guruh qidirilmoqda…")
+    # qator / vergul / nuqtali vergul / bo'sh joy bilan ajratilgan ID lar
+    tokens = [t for t in re.split(r"[\s,;]+", (message.text or "").strip()) if t]
+    if not tokens:
+        await message.answer("❌ Guruh ID yuboring.", reply_markup=_cancel_kb())
+        return
+    tokens = list(dict.fromkeys(tokens))[:20]
 
-    try:
-        gid, title = await reklama.resolve_group(raw)
-    except ReklamaError as exc:
+    wait = await message.answer(f"🔎 Guruh qidirilmoqda… ({len(tokens)} ta)")
+
+    found: dict[int, str] = {}
+    failed: list[str] = []
+    for raw in tokens:
+        try:
+            gid, title = await reklama.resolve_group(raw)
+            found[gid] = title
+        except ReklamaError as exc:
+            failed.append(f"• <code>{html.escape(raw)}</code> — {html.escape(str(exc))[:120]}")
+        except Exception as exc:
+            logger.exception("[REKLAMA] resolve_group")
+            failed.append(f"• <code>{html.escape(raw)}</code> — {html.escape(str(exc))[:120]}")
+
+    failed_txt = ("\n\n❌ Topilmadi:\n" + "\n".join(failed)) if failed else ""
+
+    if not found:
         await wait.edit_text(
-            f"❌ {html.escape(str(exc))}\n\nQayta yuboring yoki bekor qiling.",
+            f"❌ Hech qaysi guruh topilmadi.{failed_txt}\n\nQayta yuboring yoki bekor qiling.",
             reply_markup=_cancel_kb(),
             parse_mode="HTML",
         )
         return
-    except Exception as exc:
-        logger.exception("[REKLAMA] resolve_group")
-        await wait.edit_text(
-            f"❌ Xato: <code>{html.escape(str(exc))[:300]}</code>",
-            reply_markup=_cancel_kb(),
-            parse_mode="HTML",
-        )
-        return
 
-    await state.update_data(group_id=gid, group_title=title)
+    await state.update_data(groups=[[gid, title] for gid, title in found.items()])
     await state.set_state(ReklamaFSM.waiting_interval)
+    found_txt = "\n".join(
+        f"• <b>{html.escape(t)}</b> <code>{g}</code>" for g, t in found.items()
+    )
     await wait.edit_text(
-        f"✅ Guruh topildi: <b>{html.escape(title)}</b> <code>{gid}</code>\n\n"
+        f"✅ Topildi ({len(found)} ta):\n{found_txt}{failed_txt}\n\n"
         f"⏱ Necha <b>daqiqada</b> bir o'yin tashlansin?\n"
         f"Raqam yuboring ({MIN_INTERVAL}–{MAX_INTERVAL}). Masalan: <code>30</code>\n\n"
         "⚠️ Juda tez-tez tashlansa, Telegram akkauntni cheklashi (spam) mumkin.",
@@ -241,24 +278,30 @@ async def msg_interval(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await state.clear()
 
-    try:
-        await reklama.start(
-            int(data["group_id"]), str(data["group_title"]), int(txt)
-        )
-    except ReklamaError as exc:
-        await message.answer(f"❌ {html.escape(str(exc))}", parse_mode="HTML")
-        return
+    added: list[str] = []
+    updated: list[str] = []
+    errors_: list[str] = []
+    for gid, title in data.get("groups", []):
+        try:
+            is_new = await reklama.add_group(int(gid), str(title), int(txt))
+            (added if is_new else updated).append(str(title))
+        except ReklamaError as exc:
+            errors_.append(f"{title}: {exc}")
 
     await log_action(
-        message.from_user.id, "REKLAMA_START",
-        f"group={data['group_id']}", f"every={txt}min",
+        message.from_user.id, "REKLAMA_ADD",
+        f"groups={[g[0] for g in data.get('groups', [])]}", f"every={txt}min",
     )
-    await message.answer(
-        f"✅ Reklama boshlandi!\n\n"
-        f"👥 {html.escape(str(data['group_title']))}\n"
-        f"⏱ Har {txt} daqiqada bitta o'yin, navbat bilan.",
-        parse_mode="HTML",
-    )
+
+    parts = ["✅ <b>Reklama sozlandi!</b>"]
+    if added:
+        parts.append("➕ Qo'shildi:\n" + "\n".join(f"• {html.escape(t)}" for t in added))
+    if updated:
+        parts.append("🔁 Yangilandi:\n" + "\n".join(f"• {html.escape(t)}" for t in updated))
+    if errors_:
+        parts.append("❌ Xato:\n" + "\n".join(f"• {html.escape(e)}" for e in errors_))
+    parts.append(f"⏱ Har {txt} daqiqada bitta o'yin, navbat bilan.")
+    await message.answer("\n\n".join(parts), parse_mode="HTML")
     await _show_menu(message)
 
 
@@ -269,8 +312,53 @@ async def cb_stop(q: CallbackQuery) -> None:
     if not await _guard(q):
         return
     await reklama.stop()
-    await log_action(q.from_user.id, "REKLAMA_STOP", "", "ok")
-    await q.answer("⏹ To'xtatildi")
+    await log_action(q.from_user.id, "REKLAMA_STOP", "all", "ok")
+    await q.answer("⏹ Hammasi to'xtatildi")
+    await _show_menu(q)
+
+
+@router.callback_query(lambda c: c.data == DEV_REKLAMA_ALL_ON)
+async def cb_all_on(q: CallbackQuery, bot: Bot) -> None:
+    if not await _guard(q):
+        return
+    if not reklama.is_configured():
+        await q.answer("Telegram akkaunt ulanmagan.", show_alert=True)
+        return
+    _attach_notifier(bot, q.from_user.id)
+    await reklama.start_all()
+    await log_action(q.from_user.id, "REKLAMA_START_ALL", "", "ok")
+    await q.answer("▶️ Boshlandi")
+    await _show_menu(q)
+
+
+@router.callback_query(lambda c: (c.data or "").startswith(DEV_REKLAMA_TOGGLE))
+async def cb_toggle(q: CallbackQuery, bot: Bot) -> None:
+    if not await _guard(q):
+        return
+    try:
+        gid = int(q.data[len(DEV_REKLAMA_TOGGLE):])
+        _attach_notifier(bot, q.from_user.id)
+        on = await reklama.toggle_group(gid)
+    except (ValueError, ReklamaError) as exc:
+        await q.answer(str(exc), show_alert=True)
+        return
+    await log_action(q.from_user.id, "REKLAMA_TOGGLE", str(gid), "on" if on else "off")
+    await q.answer("▶️ Yoqildi" if on else "⏹ To'xtatildi")
+    await _show_menu(q)
+
+
+@router.callback_query(lambda c: (c.data or "").startswith(DEV_REKLAMA_DEL))
+async def cb_delete(q: CallbackQuery) -> None:
+    if not await _guard(q):
+        return
+    try:
+        gid = int(q.data[len(DEV_REKLAMA_DEL):])
+    except ValueError:
+        await q.answer()
+        return
+    await reklama.remove_group(gid)
+    await log_action(q.from_user.id, "REKLAMA_REMOVE", str(gid), "ok")
+    await q.answer("🗑 Olib tashlandi")
     await _show_menu(q)
 
 
@@ -284,8 +372,11 @@ async def cb_now(q: CallbackQuery, bot: Bot) -> None:
     await q.answer("⏳ Yuborilmoqda…")
     _attach_notifier(bot, q.from_user.id)
     try:
-        slug = await reklama.send_once()
-        await q.message.answer(f"📨 Yuborildi: <code>{html.escape(slug)}</code>", parse_mode="HTML")
+        sent = await reklama.send_once()
+        lines = "\n".join(
+            f"• {html.escape(t)}: <code>{html.escape(sl)}</code>" for t, sl in sent
+        )
+        await q.message.answer(f"📨 Yuborildi:\n{lines}", parse_mode="HTML")
     except ReklamaError as exc:
         await q.message.answer(f"❌ {html.escape(str(exc))}", parse_mode="HTML")
     except Exception as exc:

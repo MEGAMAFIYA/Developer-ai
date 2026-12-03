@@ -35,6 +35,9 @@ DEV_REKLAMA_START  = "dev:reklama:start"
 DEV_REKLAMA_STOP   = "dev:reklama:stop"
 DEV_REKLAMA_NOW    = "dev:reklama:now"
 DEV_REKLAMA_CANCEL = "dev:reklama:cancel"
+DEV_REKLAMA_TOGGLE = "dev:reklama:tg:"    # + guruh id (bitta guruhni yoqish/o'chirish)
+DEV_REKLAMA_DEL    = "dev:reklama:del:"   # + guruh id (guruhni ro'yxatdan olib tashlash)
+DEV_REKLAMA_ALL_ON = "dev:reklama:allon"
 
 # ── Log Manager sub-actions ───────────────────────────────────────────────────
 DEV_LOG_VIEW     = "dev:log:view"

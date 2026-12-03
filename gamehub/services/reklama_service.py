@@ -19,8 +19,11 @@ tushganda reklama avtomatik davom etadi (``resume()``).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable
 
 from config import config
@@ -33,7 +36,11 @@ K_GROUP = "reklama_group_id"
 K_TITLE = "reklama_group_title"
 K_INTERVAL = "reklama_interval_min"
 K_RUNNING = "reklama_running"
-K_CURSOR = "reklama_cursor"
+K_CURSOR = "reklama_cursor"          # eski (bitta guruh) — faqat migratsiya uchun
+K_GROUPS = "reklama_groups"          # JSON: [{id, title, interval, enabled}, ...]
+K_CURSOR_PREFIX = "reklama_cursor:"  # + guruh id — har guruh uchun alohida navbat
+
+MAX_GROUPS = 50
 
 MIN_INTERVAL = 1       # daqiqa
 MAX_INTERVAL = 1440    # 24 soat
@@ -46,20 +53,39 @@ class ReklamaError(Exception):
     """Foydalanuvchiga ko'rsatiladigan xato."""
 
 
+@dataclass
+class GroupJob:
+    """Bitta guruh uchun reklama sozlamasi va ish holati."""
+
+    id: int
+    title: str
+    interval: int
+    enabled: bool = True
+    sent_count: int = 0
+    last_game: str = ""
+    last_error: str = ""
+    task: "asyncio.Task | None" = None
+
+    @property
+    def running(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "title": self.title,
+            "interval": self.interval, "enabled": self.enabled,
+        }
+
+
 class ReklamaService:
     def __init__(self) -> None:
         self._client = None
-        self._task: asyncio.Task | None = None
         self._notify: Notify | None = None
         self._lock = asyncio.Lock()
+        self._send_lock = asyncio.Lock()   # guruhlarga ketma-ket yuborish (flood'dan saqlanish)
 
-        # joriy ish holati (xotirada, tezkor ko'rsatish uchun)
-        self.group_id: int | None = None
-        self.group_title: str = ""
-        self.interval_min: int = 0
-        self.sent_count: int = 0
-        self.last_game: str = ""
-        self.last_error: str = ""
+        self.groups: dict[int, GroupJob] = {}
+        self._loaded = False
 
     # ── sozlanganmi ───────────────────────────────────────────────────────────
 
@@ -69,7 +95,12 @@ class ReklamaService:
 
     @property
     def running(self) -> bool:
-        return self._task is not None and not self._task.done()
+        """Kamida bitta guruh uchun sikl ishlayaptimi."""
+        return any(g.running for g in self.groups.values())
+
+    @property
+    def sent_count(self) -> int:
+        return sum(g.sent_count for g in self.groups.values())
 
     def set_notify(self, notify: Notify | None) -> None:
         self._notify = notify
@@ -115,6 +146,53 @@ class ReklamaService:
                 "tools/make_session.py bilan yangi session oling."
             )
         return self._client
+
+    # ── Saqlash / yuklash ─────────────────────────────────────────────────────
+
+    async def _save_groups(self) -> None:
+        await set_setting(
+            K_GROUPS, json.dumps([g.to_dict() for g in self.groups.values()])
+        )
+        await set_setting(K_RUNNING, "1" if self.running else "0")
+
+    async def load_saved(self) -> None:
+        """Saqlangan guruhlarni xotiraga yuklaydi (bir marta).
+
+        Eski (bitta guruhli) sozlama bo'lsa, uni ro'yxatga ko'chiradi.
+        """
+        if self._loaded:
+            return
+
+        raw = await get_setting(K_GROUPS)
+        items: list[dict] = []
+        if raw:
+            try:
+                items = json.loads(raw)
+            except ValueError:
+                logger.warning("[REKLAMA] %s buzilgan, e'tiborsiz", K_GROUPS)
+        else:
+            old = await get_setting(K_GROUP)
+            interval = await get_setting(K_INTERVAL)
+            if old and interval:
+                items = [{
+                    "id": int(old),
+                    "title": await get_setting(K_TITLE) or old,
+                    "interval": int(interval),
+                    "enabled": (await get_setting(K_RUNNING)) == "1",
+                }]
+
+        for it in items:
+            try:
+                gid = int(it["id"])
+                self.groups[gid] = GroupJob(
+                    id=gid,
+                    title=str(it.get("title") or gid),
+                    interval=int(it["interval"]),
+                    enabled=bool(it.get("enabled", True)),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        self._loaded = True
 
     # ── Guruhni topish ────────────────────────────────────────────────────────
 
@@ -170,50 +248,58 @@ class ReklamaService:
 
     # ── Bitta o'yinni yuborish ────────────────────────────────────────────────
 
-    async def _send_game(self, slug: str) -> None:
+    async def _send_game(self, group_id: int, slug: str) -> None:
         client = await self._get_client()
         bot_username = (config.BOT_USERNAME or "").lstrip("@")
         if not bot_username:
             raise ReklamaError("BOT_USERNAME sozlanmagan.")
 
-        entity = await client.get_entity(self.group_id)
+        async with self._send_lock:
+            entity = await client.get_entity(group_id)
 
-        results = await client.inline_query(bot_username, slug, entity=entity)
-        wanted = f"game:{slug}"
+            # "#ad<guruh_id>" — bot "O'ynash" tugmasiga guruh ID sini yozadi,
+            # shunda o'yin natijasi qaysi reklama guruhidan kelganini bilamiz.
+            results = await client.inline_query(
+                bot_username, f"{slug} #ad{group_id}", entity=entity
+            )
+            wanted = f"game:{slug}"
 
-        pick = None
-        for r in results:
-            if getattr(r.result, "id", None) == wanted:
-                pick = r
-                break
+            pick = None
+            for r in results:
+                if getattr(r.result, "id", None) == wanted:
+                    pick = r
+                    break
 
-        if pick is None:
-            raise ReklamaError(f"Inline natijada '{slug}' topilmadi.")
+            if pick is None:
+                raise ReklamaError(f"Inline natijada '{slug}' topilmadi.")
 
-        await pick.click(entity)
+            await pick.click(entity)
+            await asyncio.sleep(2)  # ketma-ket guruhlar orasida qisqa pauza
 
-    # ── Asosiy sikl ───────────────────────────────────────────────────────────
+    # ── Asosiy sikl (har guruh uchun alohida) ─────────────────────────────────
 
-    async def _next_slug(self) -> str | None:
+    async def _next_slug(self, group_id: int) -> str | None:
         games = await get_all_games(only_active=True)
         if not games:
             return None
-        cursor = int(await get_setting(K_CURSOR) or "0")
+        key = f"{K_CURSOR_PREFIX}{group_id}"
+        cursor = int(await get_setting(key) or "0")
         game = games[cursor % len(games)]
-        await set_setting(K_CURSOR, str((cursor + 1) % len(games)))
+        await set_setting(key, str((cursor + 1) % len(games)))
         return str(game["slug"])
 
-    async def _loop(self) -> None:
+    async def _loop(self, job: GroupJob, delay: float = 0) -> None:
         from telethon import errors
 
         fails = 0
         logger.info(
-            "[REKLAMA] started: group=%s every=%s min",
-            self.group_id, self.interval_min,
+            "[REKLAMA] started: group=%s every=%s min", job.id, job.interval,
         )
+        if delay:
+            await asyncio.sleep(delay)
 
         while True:
-            slug = await self._next_slug()
+            slug = await self._next_slug(job.id)
 
             if slug is None:
                 logger.warning("[REKLAMA] faol o'yin yo'q, 60s kutamiz")
@@ -221,19 +307,20 @@ class ReklamaService:
                 continue
 
             try:
-                await self._send_game(slug)
+                await self._send_game(job.id, slug)
                 fails = 0
-                self.sent_count += 1
-                self.last_game = slug
-                self.last_error = ""
-                logger.info("[REKLAMA] sent %s -> %s", slug, self.group_id)
+                job.sent_count += 1
+                job.last_game = slug
+                job.last_error = ""
+                logger.info("[REKLAMA] sent %s -> %s", slug, job.id)
 
             except errors.FloodWaitError as exc:
                 wait = int(getattr(exc, "seconds", 60)) + 5
-                self.last_error = f"FloodWait {wait}s"
-                logger.warning("[REKLAMA] FloodWait %ss", wait)
+                job.last_error = f"FloodWait {wait}s"
+                logger.warning("[REKLAMA] FloodWait %ss (%s)", wait, job.id)
                 await self._say(
-                    f"⚠️ Telegram cheklov qo'ydi (FloodWait). {wait} soniya kutaman."
+                    f"⚠️ Telegram cheklov qo'ydi (FloodWait). "
+                    f"{html_escape(job.title)} uchun {wait} soniya kutaman."
                 )
                 await asyncio.sleep(wait)
                 continue
@@ -245,13 +332,15 @@ class ReklamaService:
                 errors.ChannelPrivateError,
                 errors.InlineBotRequiredError,
             ) as exc:
-                self.last_error = type(exc).__name__
-                logger.error("[REKLAMA] fatal: %s", exc)
+                job.last_error = type(exc).__name__
+                logger.error("[REKLAMA] fatal (%s): %s", job.id, exc)
+                job.enabled = False
+                await self._save_groups_safe()
                 await self._say(
-                    "⛔ Reklama to'xtadi: akkauntning guruhga yozish yoki "
-                    f"inline-bot ishlatish huquqi yo'q ({type(exc).__name__})."
+                    f"⛔ <b>{html_escape(job.title)}</b> uchun reklama to'xtadi: "
+                    "akkauntning guruhga yozish yoki inline-bot ishlatish "
+                    f"huquqi yo'q ({type(exc).__name__})."
                 )
-                await set_setting(K_RUNNING, "0")
                 return
 
             except asyncio.CancelledError:
@@ -259,62 +348,126 @@ class ReklamaService:
 
             except Exception as exc:
                 fails += 1
-                self.last_error = str(exc)[:200]
-                logger.exception("[REKLAMA] send failed (%s/%s)", fails, MAX_FAILS)
+                job.last_error = str(exc)[:200]
+                logger.exception(
+                    "[REKLAMA] send failed (%s) (%s/%s)", job.id, fails, MAX_FAILS
+                )
                 if fails >= MAX_FAILS:
+                    job.enabled = False
+                    await self._save_groups_safe()
                     await self._say(
-                        f"⛔ Reklama {MAX_FAILS} marta ketma-ket xato bilan "
-                        f"to'xtadi.\nOxirgi xato: <code>{self.last_error}</code>"
+                        f"⛔ <b>{html_escape(job.title)}</b>: reklama {MAX_FAILS} "
+                        f"marta ketma-ket xato bilan to'xtadi.\n"
+                        f"Oxirgi xato: <code>{html_escape(job.last_error)}</code>"
                     )
-                    await set_setting(K_RUNNING, "0")
                     return
 
-            await asyncio.sleep(self.interval_min * 60)
+            await asyncio.sleep(job.interval * 60)
+
+    async def _save_groups_safe(self) -> None:
+        try:
+            await self._save_groups()
+        except Exception as exc:  # pragma: no cover
+            logger.warning("[REKLAMA] save failed: %s", exc)
 
     # ── Boshqaruv ─────────────────────────────────────────────────────────────
 
-    async def start(self, group_id: int, title: str, interval_min: int) -> None:
+    def _spawn(self, job: GroupJob) -> None:
+        # guruhlar bir vaqtda yuborib yubormasligi uchun siljitamiz
+        idx = list(self.groups).index(job.id)
+        job.task = asyncio.create_task(
+            self._loop(job, delay=idx * 5), name=f"reklama-{job.id}"
+        )
+
+    @staticmethod
+    async def _cancel(job: GroupJob) -> None:
+        if job.task and not job.task.done():
+            job.task.cancel()
+            try:
+                await job.task
+            except (asyncio.CancelledError, Exception):
+                pass
+        job.task = None
+
+    async def add_group(self, group_id: int, title: str, interval_min: int) -> bool:
+        """Guruh qo'shadi (yoki mavjudining oralig'ini yangilaydi) va ishga
+        tushiradi. Qaytaradi: True — yangi qo'shildi, False — yangilandi."""
         if not (MIN_INTERVAL <= interval_min <= MAX_INTERVAL):
             raise ReklamaError(
                 f"Oraliq {MIN_INTERVAL}–{MAX_INTERVAL} daqiqa orasida bo'lsin."
             )
+        await self.load_saved()
 
         async with self._lock:
-            await self._cancel_task()
+            job = self.groups.get(group_id)
+            is_new = job is None
+            if is_new:
+                if len(self.groups) >= MAX_GROUPS:
+                    raise ReklamaError(f"Ko'pi bilan {MAX_GROUPS} ta guruh qo'shish mumkin.")
+                job = GroupJob(id=group_id, title=title, interval=interval_min)
+                self.groups[group_id] = job
+            else:
+                await self._cancel(job)
+                job.title = title
+                job.interval = interval_min
+                job.enabled = True
+                job.last_error = ""
 
-            self.group_id = group_id
-            self.group_title = title
-            self.interval_min = interval_min
-            self.sent_count = 0
-            self.last_game = ""
-            self.last_error = ""
+            await self._save_groups()
+            self._spawn(job)
+            await self._save_groups()
+            return is_new
 
-            await set_setting(K_GROUP, str(group_id))
-            await set_setting(K_TITLE, title)
-            await set_setting(K_INTERVAL, str(interval_min))
-            await set_setting(K_RUNNING, "1")
+    async def remove_group(self, group_id: int) -> None:
+        await self.load_saved()
+        async with self._lock:
+            job = self.groups.pop(group_id, None)
+            if job:
+                await self._cancel(job)
+            await self._save_groups()
 
-            self._task = asyncio.create_task(self._loop(), name="reklama-loop")
+    async def toggle_group(self, group_id: int) -> bool:
+        """Bitta guruhni to'xtatadi/yoqadi. Qaytaradi: yangi holat (yoqilganmi)."""
+        await self.load_saved()
+        async with self._lock:
+            job = self.groups.get(group_id)
+            if job is None:
+                raise ReklamaError("Guruh ro'yxatda yo'q.")
+            if job.running:
+                await self._cancel(job)
+                job.enabled = False
+            else:
+                job.enabled = True
+                job.last_error = ""
+                self._spawn(job)
+            await self._save_groups()
+            return job.enabled
+
+    async def start_all(self) -> None:
+        await self.load_saved()
+        async with self._lock:
+            for job in self.groups.values():
+                if not job.running:
+                    job.enabled = True
+                    job.last_error = ""
+                    self._spawn(job)
+            await self._save_groups()
 
     async def stop(self) -> None:
+        """Hamma guruhlar uchun to'xtatadi."""
+        await self.load_saved()
         async with self._lock:
-            await self._cancel_task()
-            await set_setting(K_RUNNING, "0")
-
-    async def _cancel_task(self) -> None:
-        if self._task and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except (asyncio.CancelledError, Exception):
-                pass
-        self._task = None
+            for job in self.groups.values():
+                await self._cancel(job)
+                job.enabled = False
+            await self._save_groups()
 
     async def shutdown(self) -> None:
-        """Bot o'chayotganda: sikl to'xtaydi, lekin K_RUNNING o'zgarmaydi
+        """Bot o'chayotganda: sikllar to'xtaydi, lekin `enabled` o'zgarmaydi
         (qayta ishga tushganda davom etishi uchun)."""
         async with self._lock:
-            await self._cancel_task()
+            for job in self.groups.values():
+                await self._cancel(job)
         if self._client is not None:
             try:
                 await self._client.disconnect()
@@ -322,43 +475,92 @@ class ReklamaService:
                 pass
 
     async def resume(self) -> None:
-        """Bot ishga tushganda: oldin yoqilgan bo'lsa — davom ettiradi."""
+        """Bot ishga tushganda: yoqilgan guruhlar uchun davom ettiradi."""
         try:
-            if (await get_setting(K_RUNNING)) != "1" or not self.is_configured():
+            if not self.is_configured():
                 return
-            gid = await get_setting(K_GROUP)
-            interval = await get_setting(K_INTERVAL)
-            if not gid or not interval:
-                return
-            title = await get_setting(K_TITLE) or gid
-            await self.start(int(gid), title, int(interval))
-            logger.info("[REKLAMA] resumed after restart")
+            await self.load_saved()
+            async with self._lock:
+                for job in self.groups.values():
+                    if job.enabled and not job.running:
+                        self._spawn(job)
+                await self._save_groups()
+            if self.running:
+                logger.info("[REKLAMA] resumed %d group(s)", len(self.groups))
         except Exception as exc:
             logger.warning("[REKLAMA] resume failed: %s", exc)
 
-    async def send_once(self) -> str:
-        """Sinov: keyingi o'yinni darhol yuboradi (siklni buzmaydi)."""
-        if self.group_id is None:
-            gid = await get_setting(K_GROUP)
-            if not gid:
-                raise ReklamaError("Avval guruhni sozlang.")
-            self.group_id = int(gid)
-        slug = await self._next_slug()
-        if slug is None:
-            raise ReklamaError("Faol o'yin yo'q.")
-        await self._send_game(slug)
-        self.sent_count += 1
-        self.last_game = slug
-        return slug
+    async def send_once(self, group_id: int | None = None) -> list[tuple[str, str]]:
+        """Sinov: keyingi o'yinni darhol yuboradi (siklni buzmaydi).
 
-    async def load_saved(self) -> None:
-        """Menyu ochilganda saqlangan sozlamalarni xotiraga yuklaydi."""
-        if self.group_id is None:
-            gid = await get_setting(K_GROUP)
-            if gid:
-                self.group_id = int(gid)
-                self.group_title = await get_setting(K_TITLE) or gid
-                self.interval_min = int(await get_setting(K_INTERVAL) or "0")
+        group_id berilmasa — hamma guruhlarga. Qaytaradi: [(guruh nomi, slug)].
+        """
+        await self.load_saved()
+        jobs = [self.groups[group_id]] if group_id in self.groups else list(self.groups.values())
+        if not jobs:
+            raise ReklamaError("Avval guruh qo'shing.")
+
+        sent: list[tuple[str, str]] = []
+        for job in jobs:
+            slug = await self._next_slug(job.id)
+            if slug is None:
+                raise ReklamaError("Faol o'yin yo'q.")
+            await self._send_game(job.id, slug)
+            job.sent_count += 1
+            job.last_game = slug
+            sent.append((job.title, slug))
+        return sent
+
+
+_TASHKENT = timezone(timedelta(hours=5))
+
+
+async def notify_play(
+    *,
+    chat_id: int,
+    user_id: int,
+    username: str,
+    first_name: str,
+    game_name: str,
+    score: int,
+) -> None:
+    """Reklama guruhida kimdir o'yin o'ynasa, adminga xabar yuboradi. Never raises."""
+    try:
+        if chat_id >= 0 or not config.ADMIN_ID:
+            return
+        await reklama.load_saved()
+        job = reklama.groups.get(chat_id)
+        if job is None:
+            return
+
+        from services.group_notify import _get_bot
+        bot = _get_bot()
+        if bot is None:
+            return
+
+        shown = html_escape(first_name or username or f"ID:{user_id}")
+        if username:
+            who = f'<a href="https://t.me/{html_escape(username)}">@{html_escape(username)}</a>'
+        else:
+            who = f'<a href="tg://user?id={user_id}">{shown}</a>'
+
+        now = datetime.now(_TASHKENT).strftime("%H:%M")
+        await bot.send_message(
+            config.ADMIN_ID,
+            f"📢 {who} foydalanuvchi <b>{html_escape(job.title)}</b> guruhiga "
+            f"yuborilgan <b>{html_escape(game_name)}</b> o'yinini o'ynadi\n"
+            f"🕐 Soat {now}\n"
+            f"⭐️ Reyting: <b>{score:,}</b>",
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    except Exception as exc:
+        logger.warning("[REKLAMA] notify_play failed: %s", exc)
+
+
+def html_escape(text: str) -> str:
+    import html
+    return html.escape(str(text))
 
 
 reklama = ReklamaService()
