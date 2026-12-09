@@ -2,6 +2,8 @@
 
 import logging
 import io
+import asyncio
+import tempfile
 from pathlib import Path
 
 from aiogram import Bot
@@ -63,6 +65,53 @@ def ensure_dirs() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+async def ensure_gif_file(path: Path) -> Path:
+    """Ensure a file named .gif contains real GIF bytes.
+
+    Telegram's ``message.animation`` is commonly delivered as MP4 (H.264)
+    despite being displayed as a GIF-like animation in Telegram. Older upload
+    code saved those MP4 bytes with a .gif extension, which made static hosting
+    and subsequent Bot API/inline media delivery fail. Convert such legacy and
+    new assets to a genuine looping GIF in place.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".gif" or not path.is_file():
+        return path
+    try:
+        header = path.read_bytes()[:16]
+    except OSError:
+        raise
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return path
+    if len(header) < 8 or header[4:8] != b"ftyp":
+        raise RuntimeError(
+            f"GIF fayli noto'g'ri formatda: {path.name}; GIF yoki MP4 animatsiya kutilgan."
+        )
+
+    converted = path.with_name(path.stem + ".converted.gif")
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(path),
+        "-filter_complex",
+        "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+        "-loop", "0", str(converted),
+    ]
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        _, stderr = await asyncio.wait_for(process.communicate(), timeout=90)
+        if process.returncode != 0 or not converted.is_file():
+            detail = stderr.decode("utf-8", errors="replace")[-1200:]
+            raise RuntimeError(f"MP4 animatsiyani GIF ga aylantirib bo'lmadi: {detail}")
+        converted.replace(path)
+        logger.info("Converted Telegram MP4 animation to real GIF: %s", path)
+        return path
+    except Exception:
+        converted.unlink(missing_ok=True)
+        raise
+
+
 async def save_html(bot: Bot, file_id: str, slug: str) -> Path:
     """Download an HTML document from Telegram and save as webapp/games/{slug}.html."""
 
@@ -113,10 +162,12 @@ async def save_image(
 
     content = buffer.getvalue()
 
-    # Intentionally NO image-signature validation here.
-    # Telegram animation/GIF uploads are allowed through without
-    # checking whether the downloaded bytes begin with GIF/PNG/JPEG/etc.
+    # Telegram Animation uploads are often MP4 bytes. If the admin selected
+    # the GIF/animation path, normalize MP4 bytes into a real GIF before
+    # exposing the asset under a .gif URL.
     dest.write_bytes(content)
+    if ext.lower() == ".gif":
+        await ensure_gif_file(dest)
 
     logger.info(
         "Image/animation saved without byte validation: %s",
@@ -219,7 +270,8 @@ def save_image_bytes(
 
     dest = ASSETS_DIR / f"{slug}{ext}"
 
-    # Intentionally no validation.
+    # This synchronous GitHub-mirror helper preserves the supplied bytes.
+    # Telegram admin uploads go through async save_image(), which normalizes GIFs.
     dest.write_bytes(content)
 
     logger.info(

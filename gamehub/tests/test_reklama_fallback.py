@@ -146,6 +146,13 @@ class ReklamaFallbackTests(unittest.IsolatedAsyncioTestCase):
                 await self.service._loop(self.job)
         self.service._send_game.assert_awaited_once_with(self.job.id, "demo")
 
+    async def test_11_chat_not_found_has_actionable_bot_membership_error(self):
+        bot = FakeBot()
+        bot.get_chat_member.side_effect = RuntimeError("Telegram server says - Bad Request: chat not found")
+        with patch.object(service_module.config, "BOT_TOKEN", "123:token"):
+            with self.assertRaisesRegex(ReklamaError, "Botni aynan shu guruhga qo'shing"):
+                await self.service._check_bot_permissions(bot, self.job.id, "animation")
+
 
 if __name__ == "__main__":
     unittest.main()

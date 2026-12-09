@@ -28,3 +28,23 @@ Regression test:
 ```bash
 python -m unittest discover -s gamehub/tests -p 'test_reklama_fallback.py' -v
 ```
+
+
+### Telegram reklama yuborish: Bot API fallback va GIF
+
+Agar Telethon `ChatSendInlineForbiddenError` qaytarsa, reklama Bot API orqali yuboriladi.
+Buning uchun aynan `BOT_TOKEN` dagi bot ham reklama yuboriladigan har bir guruhga qo'shilgan
+bo'lishi kerak. Telethon user-session guruhda bo'lishi Bot API botiga huquq bermaydi.
+`chat not found` xatosida botni guruhga qo'shing/qayta qo'shing va reklama ro'yxatidagi
+guruh ID ni tekshiring. Botga xabar hamda kerakli media (rasm, GIF/animation, video)
+yuborish huquqini bering.
+
+Inline usulida o'yin kartasini keyin haqiqiy GIF/video/rasmga almashtirish uchun
+@BotFather ichida `/setinlinefeedback` buyrug'ini tanlab, ushbu bot uchun **100%**
+qiymatini yoqing. Bu sozlama o'chirilgan bo'lsa, `chosen_inline_result` yangilanishida
+`inline_message_id` kelmaydi va guruhda faqat matnli karta qolishi mumkin.
+
+Telegram'ning `message.animation` fayllari MP4 kodlangan bo'lishi mumkin. Yuklash vaqtida
+`.gif` deb saqlangan eski MP4 animatsiyalar aniqlanib, FFmpeg orqali haqiqiy GIF formatiga
+aylantiriladi. Render Docker image ichida FFmpeg mavjud bo'lishi kerak (loyihaning Dockerfile
+uni o'rnatadi).

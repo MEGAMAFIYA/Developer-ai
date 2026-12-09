@@ -208,6 +208,12 @@ async def on_game_chosen(chosen: ChosenInlineResult, bot: Bot) -> None:
     """
 
     if not chosen.inline_message_id:
+        logger.error(
+            "[INLINE] chosen_inline_result has no inline_message_id for slug=%s. "
+            "Telegram inline feedback must be enabled at 100%% in @BotFather "
+            "(/setinlinefeedback); otherwise the text card cannot be upgraded to GIF/video/photo.",
+            chosen.result_id,
+        )
         return
 
     if not chosen.result_id.startswith("game:"):
@@ -227,6 +233,15 @@ async def on_game_chosen(chosen: ChosenInlineResult, bot: Bot) -> None:
 
     raw_image_url = str(game.get("image_url") or "").strip()
     suffix = Path(raw_image_url.split("?", 1)[0]).suffix.lower()
+    if suffix == ".gif" and raw_image_url.startswith("/webapp/"):
+        local_gif = (WEBAPP_DIR / raw_image_url.removeprefix("/webapp/")).resolve()
+        if WEBAPP_DIR.resolve() in local_gif.parents and local_gif.is_file():
+            try:
+                from services.upload_service import ensure_gif_file
+                await ensure_gif_file(local_gif)
+            except Exception:
+                logger.exception("[INLINE] GIF asset is invalid and could not be repaired: slug=%s path=%s", slug, local_gif)
+                return
     media_url = _public_url(raw_image_url)
 
     if not media_url:

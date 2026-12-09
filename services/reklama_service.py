@@ -280,9 +280,27 @@ class ReklamaService:
             raise ReklamaError("BOT_TOKEN mavjud emas; Bot API fallback ishlay olmaydi.")
         try:
             me = await bot.get_me()
+            expected_username = (config.BOT_USERNAME or "").lstrip("@").lower()
+            actual_username = (getattr(me, "username", "") or "").lower()
+            if expected_username and actual_username and expected_username != actual_username:
+                raise ReklamaError(
+                    "BOT_TOKEN va BOT_USERNAME bir xil botga tegishli emas: "
+                    f"BOT_USERNAME=@{expected_username}, BOT_TOKEN bot=@{actual_username}. "
+                    "Ikkalasini aynan bir botga moslang."
+                )
             member = await bot.get_chat_member(group_id, me.id)
             chat = await bot.get_chat(group_id)
+        except ReklamaError:
+            raise
         except Exception as exc:
+            error_text = str(exc).lower()
+            if "chat not found" in error_text:
+                raise ReklamaError(
+                    "Bot API 'chat not found' qaytardi. Bu guruh Bot API botiga ko'rinmayapti: "
+                    f"group_id={group_id}. Botni aynan shu guruhga qo'shing (yoki qayta qo'shing), "
+                    "guruhdan chiqarilmaganini tekshiring va reklama guruhlari ro'yxatidagi ID "
+                    "to'g'riligini tasdiqlang. Telethon akkauntining guruhda borligi yetarli emas."
+                ) from exc
             raise ReklamaError(
                 f"Bot guruh a'zoligi/huquqlarini tekshira olmadi: {type(exc).__name__}: {exc}"
             ) from exc
@@ -360,12 +378,27 @@ class ReklamaService:
 
         media_url = self._public_media_url(raw_media)
         local_path = None
-        if not media_url:
-            # Stored local paths are served by this app under /webapp/.
-            webapp_dir = Path(__file__).resolve().parents[1] / "webapp"
-            candidate = (webapp_dir / raw_media.removeprefix("/webapp/")).resolve() if raw_media.startswith("/webapp/") else Path(raw_media).resolve()
-            if candidate.is_file() and (candidate == webapp_dir.resolve() or webapp_dir.resolve() in candidate.parents):
+        # If the asset is stored locally, validate/repair legacy Telegram
+        # animations before Telegram fetches the public static URL. Telegram
+        # Animation uploads are MP4 bytes even though older code saved them
+        # with a .gif suffix.
+        webapp_dir = Path(__file__).resolve().parents[1] / "webapp"
+        if raw_media.startswith("/webapp/"):
+            candidate = (webapp_dir / raw_media.removeprefix("/webapp/")).resolve()
+            if candidate.is_file() and webapp_dir.resolve() in candidate.parents:
                 local_path = str(candidate)
+                if suffix == ".gif":
+                    from services.upload_service import ensure_gif_file
+                    await ensure_gif_file(candidate)
+            elif not media_url:
+                raise ReklamaError(f"Media URL yoki serverdagi fayl topilmadi: {raw_media}")
+        elif not media_url:
+            candidate = Path(raw_media).resolve()
+            if candidate.is_file():
+                local_path = str(candidate)
+                if suffix == ".gif":
+                    from services.upload_service import ensure_gif_file
+                    await ensure_gif_file(candidate)
             else:
                 raise ReklamaError(f"Media URL yoki serverdagi fayl topilmadi: {raw_media}")
 
