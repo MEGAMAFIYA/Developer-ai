@@ -13,11 +13,23 @@ services:
     envVars:
       - key: BOT_TOKEN
         sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: BOT_USERNAME
+        sync: false
+      - key: TG_API_ID
+        sync: false
+      - key: TG_API_HASH
+        sync: false
+      - key: TG_SESSION
+        sync: false
       - key: GLOBAL_DATABASE_URL
         sync: false
       - key: GAME_DATABASE_URL
         sync: false
       - key: SESSION_SECRET
+        sync: false
+      - key: SECRET_KEY
         sync: false
       - key: WEBAPP_URL
         sync: false          # set to https://<your-app>.onrender.com after deploy

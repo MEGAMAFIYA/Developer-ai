@@ -22,12 +22,15 @@ import asyncio
 import json
 import logging
 import re
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable
 
 from config import config
-from database.global_db import get_all_games, get_setting, set_setting
+from database.global_db import get_all_games, get_game_by_slug, get_setting, set_setting
 
 logger = logging.getLogger(__name__)
 
@@ -248,33 +251,200 @@ class ReklamaService:
 
     # ── Bitta o'yinni yuborish ────────────────────────────────────────────────
 
+    @staticmethod
+    def _ad_keyboard(slug: str, group_id: int):
+        """Keep the exact URL/start-parameter contract used by inline.py."""
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+        username = (config.BOT_USERNAME or "").lstrip("@")
+        start_param = f"{slug}__{group_id}"
+        play_url = f"https://t.me/{username}/play?startapp={start_param}"
+        bot_url = f"https://t.me/{username}?start=ad_{abs(group_id)}"
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🎮 O'ynash", url=play_url)],
+            [InlineKeyboardButton(text="🤖 Botga o'tish", url=bot_url)],
+        ])
+
+    @staticmethod
+    def _public_media_url(raw: str) -> str:
+        raw = (raw or "").strip()
+        if raw.startswith(("https://", "http://")):
+            return raw
+        if raw.startswith("/"):
+            return f"{config.WEBAPP_URL.rstrip('/')}{raw}"
+        return ""
+
+    async def _check_bot_permissions(self, bot, group_id: int, media_kind: str) -> None:
+        """Check the Bot API bot's own membership and send rights, not Telethon's."""
+        if not config.BOT_TOKEN:
+            raise ReklamaError("BOT_TOKEN mavjud emas; Bot API fallback ishlay olmaydi.")
+        try:
+            me = await bot.get_me()
+            member = await bot.get_chat_member(group_id, me.id)
+            chat = await bot.get_chat(group_id)
+        except Exception as exc:
+            raise ReklamaError(
+                f"Bot guruh a'zoligi/huquqlarini tekshira olmadi: {type(exc).__name__}: {exc}"
+            ) from exc
+
+        status = getattr(member, "status", "unknown")
+        if status in {"left", "kicked"}:
+            raise ReklamaError("Bot guruhga qo'shilmagan yoki guruhdan chiqarilgan.")
+        if status == "restricted" and not getattr(member, "can_send_messages", False):
+            raise ReklamaError("Bot guruhda xabar yuborish huquqiga ega emas (restricted).")
+        if status == "member":
+            permissions = getattr(chat, "permissions", None)
+            if permissions is not None and getattr(permissions, "can_send_messages", True) is False:
+                raise ReklamaError("Guruh ruxsatlarida bot a'zolariga xabar yuborish taqiqlangan.")
+        if status not in {"creator", "administrator", "member", "restricted"}:
+            raise ReklamaError(f"Bot guruh a'zosi emas yoki noma'lum status: {status}.")
+
+        if media_kind in {"photo", "animation", "video"}:
+            # Telegram models GIF animations under the general "other messages" right.
+            permission_names = {
+                "photo": ("can_send_photos",),
+                "animation": ("can_send_other_messages",),
+                "video": ("can_send_videos",),
+            }[media_kind]
+            if status == "restricted" and any(getattr(member, right, None) is False for right in permission_names):
+                raise ReklamaError(f"Botda {media_kind} yuborish huquqi yo'q.")
+            permissions = getattr(chat, "permissions", None)
+            if status == "member" and permissions is not None and any(
+                getattr(permissions, right, True) is False for right in permission_names
+            ):
+                raise ReklamaError(f"Guruh ruxsatlarida botga {media_kind} yuborish taqiqlangan.")
+
+    async def _download_media(self, raw_url: str, suffix: str) -> str:
+        """Download remote media to a temporary file when Telegram cannot fetch its URL."""
+        import aiohttp
+
+        timeout = aiohttp.ClientTimeout(total=45, connect=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(raw_url) as response:
+                response.raise_for_status()
+                content_type = response.headers.get("Content-Type", "").lower()
+                if content_type.startswith("text/html"):
+                    raise ReklamaError("Media URL fayl o'rniga HTML sahifa qaytardi.")
+                data = await response.read()
+        if len(data) > 50 * 1024 * 1024:
+            raise ReklamaError("Reklama media fayli 50 MB dan katta.")
+        handle = tempfile.NamedTemporaryFile(prefix="reklama_", suffix=suffix, delete=False)
+        try:
+            handle.write(data)
+            return handle.name
+        finally:
+            handle.close()
+
+    async def _send_via_bot_api(self, group_id: int, slug: str, game: dict) -> None:
+        from aiogram.types import FSInputFile
+        from services.group_notify import _get_bot
+
+        bot = _get_bot()
+        if bot is None:
+            raise ReklamaError("BOT_TOKEN mavjud emas; Bot API botini yaratib bo'lmadi.")
+
+        name = str(game.get("name") or slug)
+        description = str(game.get("description") or "")
+        caption = f"🎮 <b>{name}</b>\n\n{description}".strip()
+        keyboard = self._ad_keyboard(slug, group_id)
+        raw_media = str(game.get("image_url") or "").strip()
+        suffix = Path(urlparse(raw_media).path).suffix.lower()
+        supported = {".jpg": "photo", ".jpeg": "photo", ".png": "photo", ".webp": "photo", ".gif": "animation", ".mp4": "video"}
+        media_kind = supported.get(suffix, "text")
+
+        await self._check_bot_permissions(bot, group_id, media_kind)
+        if media_kind == "text" or not raw_media:
+            await bot.send_message(group_id, caption, reply_markup=keyboard, parse_mode="HTML", disable_web_page_preview=True)
+            logger.info("[REKLAMA] Bot API text sent: group_id=%s group=%s slug=%s", group_id, self.groups.get(group_id).title if group_id in self.groups else "?", slug)
+            return
+
+        media_url = self._public_media_url(raw_media)
+        local_path = None
+        if not media_url:
+            # Stored local paths are served by this app under /webapp/.
+            webapp_dir = Path(__file__).resolve().parents[1] / "webapp"
+            candidate = (webapp_dir / raw_media.removeprefix("/webapp/")).resolve() if raw_media.startswith("/webapp/") else Path(raw_media).resolve()
+            if candidate.is_file() and (candidate == webapp_dir.resolve() or webapp_dir.resolve() in candidate.parents):
+                local_path = str(candidate)
+            else:
+                raise ReklamaError(f"Media URL yoki serverdagi fayl topilmadi: {raw_media}")
+
+        async def send_media(media):
+            if media_kind == "photo":
+                return await bot.send_photo(group_id, media, caption=caption, parse_mode="HTML", reply_markup=keyboard)
+            if media_kind == "animation":
+                return await bot.send_animation(group_id, media, caption=caption, parse_mode="HTML", reply_markup=keyboard)
+            return await bot.send_video(group_id, media, caption=caption, parse_mode="HTML", reply_markup=keyboard, supports_streaming=True)
+
+        if local_path:
+            await send_media(FSInputFile(local_path))
+        else:
+            try:
+                await send_media(media_url)
+            except Exception as url_exc:
+                logger.warning("[REKLAMA] Bot API URL media yuborilmadi; fayl yuklab qayta uriniladi: group_id=%s slug=%s error=%s: %s", group_id, slug, type(url_exc).__name__, url_exc)
+                downloaded = await self._download_media(media_url, suffix)
+                try:
+                    await send_media(FSInputFile(downloaded))
+                finally:
+                    try:
+                        Path(downloaded).unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("[REKLAMA] vaqtinchalik media faylini o'chirib bo'lmadi: %s", downloaded)
+        logger.info("[REKLAMA] Bot API media sent: group_id=%s group=%s slug=%s kind=%s", group_id, self.groups.get(group_id).title if group_id in self.groups else "?", slug, media_kind)
+
     async def _send_game(self, group_id: int, slug: str) -> None:
-        client = await self._get_client()
+        """Try the existing Telethon inline flow first; fallback only on the exact Telegram error."""
+        job = self.groups.get(group_id)
+        group_title = job.title if job else str(group_id)
+        logger.info("[REKLAMA] send begin: group_id=%s group=%s slug=%s method=telethon_inline", group_id, group_title, slug)
+        try:
+            client = await self._get_client()
+        except Exception as exc:
+            logger.exception("[REKLAMA] Telethon client unavailable (no fallback): group_id=%s group=%s slug=%s error=%s: %s", group_id, group_title, slug, type(exc).__name__, exc)
+            raise
         bot_username = (config.BOT_USERNAME or "").lstrip("@")
         if not bot_username:
             raise ReklamaError("BOT_USERNAME sozlanmagan.")
 
         async with self._send_lock:
             entity = await client.get_entity(group_id)
-
-            # "#ad<guruh_id>" — bot "O'ynash" tugmasiga guruh ID sini yozadi,
-            # shunda o'yin natijasi qaysi reklama guruhidan kelganini bilamiz.
-            results = await client.inline_query(
-                bot_username, f"{slug} #ad{group_id}", entity=entity
-            )
-            wanted = f"game:{slug}"
-
-            pick = None
-            for r in results:
-                if getattr(r.result, "id", None) == wanted:
-                    pick = r
-                    break
-
-            if pick is None:
-                raise ReklamaError(f"Inline natijada '{slug}' topilmadi.")
-
-            await pick.click(entity)
-            await asyncio.sleep(2)  # ketma-ket guruhlar orasida qisqa pauza
+            try:
+                results = await client.inline_query(bot_username, f"{slug} #ad{group_id}", entity=entity)
+                wanted = f"game:{slug}"
+                pick = next((r for r in results if getattr(r.result, "id", None) == wanted), None)
+                if pick is None:
+                    raise ReklamaError(f"Inline natijada '{slug}' topilmadi.")
+                await pick.click(entity)
+                await asyncio.sleep(2)
+                logger.info("[REKLAMA] Telethon inline success: group_id=%s group=%s slug=%s", group_id, group_title, slug)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Do not misclassify any other Telegram or application error as an inline restriction.
+                try:
+                    from telethon.errors.rpcerrorlist import ChatSendInlineForbiddenError
+                except ImportError:
+                    ChatSendInlineForbiddenError = ()
+                if not isinstance(exc, ChatSendInlineForbiddenError):
+                    logger.exception("[REKLAMA] Telethon inline failed (no fallback): group_id=%s group=%s slug=%s error_type=%s error=%s", group_id, group_title, slug, type(exc).__name__, exc)
+                    raise
+                logger.warning("[REKLAMA] fallback triggered: group_id=%s group=%s slug=%s reason=%s: %s", group_id, group_title, slug, type(exc).__name__, exc)
+                game = await get_game_by_slug(slug)
+                if not game:
+                    raise ReklamaError(f"Fallback uchun '{slug}' o'yin ma'lumoti topilmadi.") from exc
+                try:
+                    await self._send_via_bot_api(group_id, slug, game)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as fallback_exc:
+                    logger.exception("[REKLAMA] Bot API fallback FAILED: group_id=%s group=%s slug=%s original_error=%s: %s fallback_error=%s: %s", group_id, group_title, slug, type(exc).__name__, exc, type(fallback_exc).__name__, fallback_exc)
+                    raise ReklamaError(
+                        f"Inline taqiqlandi ({type(exc).__name__}: {exc}); Bot API fallback ham ishlamadi "
+                        f"({type(fallback_exc).__name__}: {fallback_exc})."
+                    ) from fallback_exc
+                logger.info("[REKLAMA] Bot API fallback SUCCESS: group_id=%s group=%s slug=%s original_error=%s", group_id, group_title, slug, type(exc).__name__)
 
     # ── Asosiy sikl (har guruh uchun alohida) ─────────────────────────────────
 
@@ -312,7 +482,7 @@ class ReklamaService:
                 job.sent_count += 1
                 job.last_game = slug
                 job.last_error = ""
-                logger.info("[REKLAMA] sent %s -> %s", slug, job.id)
+                logger.info("[REKLAMA] sent: group_id=%s group=%s slug=%s result=success", job.id, job.title, slug)
 
             except errors.FloodWaitError as exc:
                 wait = int(getattr(exc, "seconds", 60)) + 5
@@ -350,7 +520,7 @@ class ReklamaService:
                 fails += 1
                 job.last_error = str(exc)[:200]
                 logger.exception(
-                    "[REKLAMA] send failed (%s) (%s/%s)", job.id, fails, MAX_FAILS
+                    "[REKLAMA] send failed: group_id=%s group=%s slug=%s (%s/%s) error=%s: %s", job.id, job.title, slug, fails, MAX_FAILS, type(exc).__name__, exc
                 )
                 if fails >= MAX_FAILS:
                     job.enabled = False
@@ -505,7 +675,12 @@ class ReklamaService:
             slug = await self._next_slug(job.id)
             if slug is None:
                 raise ReklamaError("Faol o'yin yo'q.")
-            await self._send_game(job.id, slug)
+            try:
+                await self._send_game(job.id, slug)
+            except Exception as exc:
+                job.last_error = f"{type(exc).__name__}: {exc}"[:200]
+                logger.exception("[REKLAMA] send_once failed: group_id=%s group=%s slug=%s error=%s: %s", job.id, job.title, slug, type(exc).__name__, exc)
+                raise
             job.sent_count += 1
             job.last_game = slug
             sent.append((job.title, slug))
