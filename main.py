@@ -130,8 +130,6 @@ async def main() -> None:
                     "message",
                     "callback_query",
                     "inline_query",
-                    # Required for on_game_chosen(): without this update Telegram
-                    # never tells us which inline message should receive its media.
                     "chosen_inline_result",
                 ],
             ),

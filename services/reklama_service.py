@@ -450,7 +450,12 @@ class ReklamaService:
                     raise ReklamaError(f"Inline natijada '{slug}' topilmadi.")
                 await pick.click(entity)
                 await asyncio.sleep(2)
-                logger.info("[REKLAMA] Telethon inline success: group_id=%s group=%s slug=%s", group_id, group_title, slug)
+                logger.info(
+                    "[REKLAMA] Inline result selected/submitted: group_id=%s group=%s slug=%s. "
+                    "GIF/photo/video conversion is completed asynchronously by the bot's "
+                    "chosen_inline_result handler; verify a following [INLINE] Media upgrade SUCCESS log.",
+                    group_id, group_title, slug,
+                )
                 return
             except asyncio.CancelledError:
                 raise
