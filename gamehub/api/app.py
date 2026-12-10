@@ -5,6 +5,10 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+import hmac
+
+from aiogram import Bot, Dispatcher
+from aiogram.types import Update
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +18,22 @@ from api.routes import recording as recording_router
 from api.routes import recorder as recorder_router
 
 logger = logging.getLogger(__name__)
+
+# Set by main.py before Uvicorn starts. Keeping the bot and dispatcher here lets
+# FastAPI receive Telegram updates without starting a second polling loop.
+_webhook_bot: Bot | None = None
+_webhook_dispatcher: Dispatcher | None = None
+_webhook_secret: str | None = None
+
+
+def configure_telegram_webhook(
+    bot: Bot, dispatcher: Dispatcher, secret_token: str
+) -> None:
+    global _webhook_bot, _webhook_dispatcher, _webhook_secret
+    _webhook_bot = bot
+    _webhook_dispatcher = dispatcher
+    _webhook_secret = secret_token
+
 
 app = FastAPI(title="Mini O'yinlar", version="2.0.0", docs_url=None, redoc_url=None)
 
@@ -142,6 +162,40 @@ async def serve_game(slug: str):
         )
 
     return HTMLResponse(_NOT_FOUND_HTML.format(slug=slug), status_code=404)
+
+
+# ---------------------------------------------------------------------------
+# Telegram webhook
+# ---------------------------------------------------------------------------
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request) -> JSONResponse:
+    """Validate and dispatch one Telegram update received through webhook."""
+    if _webhook_bot is None or _webhook_dispatcher is None or not _webhook_secret:
+        logger.error("[WEBHOOK] Update received before webhook handler was configured.")
+        return JSONResponse({"ok": False, "description": "Webhook is not ready"}, status_code=503)
+
+    supplied_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(supplied_secret, _webhook_secret):
+        logger.warning("[WEBHOOK] Rejected request with invalid secret token.")
+        return JSONResponse({"ok": False, "description": "Unauthorized"}, status_code=403)
+
+    try:
+        payload = await request.json()
+        update = Update.model_validate(payload, context={"bot": _webhook_bot})
+    except Exception:
+        logger.exception("[WEBHOOK] Invalid Telegram update payload.")
+        return JSONResponse({"ok": False, "description": "Invalid update"}, status_code=400)
+
+    try:
+        await _webhook_dispatcher.feed_update(_webhook_bot, update)
+    except Exception:
+        update_id = getattr(update, "update_id", "unknown")
+        logger.exception("[WEBHOOK] Failed to process update_id=%s", update_id)
+        # Non-2xx tells Telegram to retry the update instead of silently losing it.
+        return JSONResponse({"ok": False, "description": "Update processing failed"}, status_code=500)
+
+    return JSONResponse({"ok": True})
 
 
 # ---------------------------------------------------------------------------

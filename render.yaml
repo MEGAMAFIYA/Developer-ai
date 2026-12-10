@@ -35,5 +35,7 @@ services:
         sync: false          # set to https://<your-app>.onrender.com after deploy
       - key: DEVELOPER_MODE
         value: "false"
+      - key: BOT_MODE
+        value: "webhook"  # Prevent getUpdates conflicts during zero-downtime deploys.
       - key: RENDER
         value: "true"        # used by main.py to switch to stdout-only logging

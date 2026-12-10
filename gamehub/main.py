@@ -1,31 +1,22 @@
-"""Entry point — runs aiogram bot (polling) + FastAPI (uvicorn) concurrently.
+"""Entry point — runs the Telegram bot and FastAPI in one process.
 
-Graceful shutdown
-─────────────────
-Both SIGTERM (sent by Render/Docker on deploy/scale-down) and SIGINT
-(Ctrl-C in development) are handled:
-  1. uvicorn is told to stop accepting new requests (server.should_exit).
-  2. The bot polling task is cancelled and the bot session is closed.
-  3. Both asyncpg connection pools are closed cleanly.
-  4. The process exits with code 0.
-
-Logging
-───────
-stdout is always logged (Render streams it to its own log viewer), AND a
-rotating app.log file is always written too — the Developer › 📜 Loglar
-menu (view/search/download/clear logs) reads that exact file, so it must
-exist in every environment, Render included. Render's disk is ephemeral
-across deploys, but that's fine here: this feature is about the CURRENT
-running instance's recent activity, not permanent history.
+On Render the bot uses Telegram webhooks, not long polling. This is important
+because Render's zero-downtime deploy briefly overlaps old and new containers;
+webhooks avoid two containers competing for getUpdates. Local development keeps
+polling by default. Replit can run the web app only with DISABLE_BOT=true.
 """
 
+from __future__ import annotations
+
 import asyncio
+import hashlib
 import logging
 import os
 import signal
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from urllib.parse import urlparse
 
 import uvicorn
 from aiogram import Bot, Dispatcher
@@ -39,7 +30,7 @@ from bot.router import main_router
 from bot.commands import register_commands
 from services.group_notify import set_bot
 from services.reklama_service import reklama
-from api.app import app as fastapi_app
+from api.app import app as fastapi_app, configure_telegram_webhook
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 _LOG_FMT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -54,12 +45,9 @@ _handlers: list[logging.Handler] = [
         encoding="utf-8",
     ),
 ]
-
 logging.basicConfig(level=logging.INFO, format=_LOG_FMT, handlers=_handlers)
 logger = logging.getLogger(__name__)
 
-
-# ── Bot and server builders ────────────────────────────────────────────────────
 
 def _make_bot() -> Bot:
     return Bot(
@@ -74,16 +62,62 @@ def _make_server() -> uvicorn.Server:
         host=config.HOST,
         port=config.PORT,
         log_level="info",
-        # Use uvicorn's built-in access log for production visibility
         access_log=True,
     )
     server = uvicorn.Server(cfg)
-    # We handle signals ourselves — prevent uvicorn from installing its own
     server.install_signal_handlers = lambda: None
     return server
 
 
-# ── Main coroutine ────────────────────────────────────────────────────────────
+def _use_webhook() -> bool:
+    mode = (config.BOT_MODE or "auto").lower()
+    if mode == "webhook":
+        return True
+    if mode == "polling":
+        return False
+    # Render exposes RENDER_EXTERNAL_URL automatically. RENDER=true is also
+    # present in this project's render.yaml and is used as a secondary signal.
+    return bool(os.getenv("RENDER_EXTERNAL_URL") or os.getenv("RENDER"))
+
+
+def _webhook_public_url() -> str:
+    explicit = config.WEBHOOK_URL
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    fallback = config.WEBAPP_URL.strip()
+    base = (explicit or render_url or fallback).rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise RuntimeError(
+            "Webhook mode requires a public HTTPS URL. Set WEBHOOK_URL or "
+            "ensure Render provides RENDER_EXTERNAL_URL; received "
+            f"{base!r}. For local development set BOT_MODE=polling."
+        )
+    return f"{base}/telegram/webhook"
+
+
+def _webhook_secret() -> str:
+    """Stable secret across overlapping deploys; never log or expose it."""
+    configured = os.getenv("WEBHOOK_SECRET", "").strip()
+    if configured:
+        return configured
+    # Telegram accepts a 1–256 char [A-Za-z0-9_-] secret. Deriving it from
+    # the bot token avoids a manual Render env-var change during migration.
+    return hashlib.sha256(("telegram-webhook:" + config.BOT_TOKEN).encode()).hexdigest()
+
+
+async def _wait_for_server(server: uvicorn.Server, server_task: asyncio.Task) -> None:
+    """Wait until Uvicorn is accepting requests before registering webhook."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 30
+    while not server.started:
+        if server_task.done():
+            # Re-raise the actual server startup error.
+            await server_task
+            raise RuntimeError("Uvicorn stopped before becoming ready")
+        if loop.time() >= deadline:
+            raise TimeoutError("Uvicorn did not become ready within 30 seconds")
+        await asyncio.sleep(0.1)
+
 
 async def main() -> None:
     loop = asyncio.get_running_loop()
@@ -98,77 +132,140 @@ async def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _handle_signal)
 
-    # ── Database init ─────────────────────────────────────────────────────────
-    logger.info("BUILD: start-games + police-rating + group-announce (v3) | announce=%s", config.GROUP_ANNOUNCE_SCORES)
+    logger.info(
+        "BUILD: webhook-rollout | bot_mode=%s | bot_disabled=%s | announce=%s",
+        config.BOT_MODE, bot_disabled, config.GROUP_ANNOUNCE_SCORES,
+    )
     logger.info("Initialising databases...")
     await init_databases()
     logger.info("Databases ready.")
 
-    # ── Build services ────────────────────────────────────────────────────────
-    bot = None
-    bot_task = None
+    bot: Bot | None = None
+    dp: Dispatcher | None = None
+    bot_task: asyncio.Task | None = None
+    webhook_mode = False
+
     if bot_disabled:
         logger.info("[STARTUP] Telegram bot disabled on this environment.")
     else:
+        if not config.BOT_TOKEN:
+            raise RuntimeError("BOT_TOKEN is empty; cannot start Telegram bot.")
         bot = _make_bot()
         dp = Dispatcher(storage=MemoryStorage())
         dp.include_router(main_router)
         await register_commands(bot)
-        set_bot(bot)  # lets the API announce scores in groups
+        set_bot(bot)
+        webhook_mode = _use_webhook()
+
+        if webhook_mode:
+            secret = _webhook_secret()
+            configure_telegram_webhook(bot, dp, secret)
+            logger.info("[STARTUP] Telegram delivery mode: WEBHOOK (polling disabled).")
+        else:
+            logger.warning(
+                "[STARTUP] Telegram delivery mode: POLLING. Ensure no other "
+                "instance uses this bot token."
+            )
 
     server = _make_server()
     logger.info("Starting FastAPI on %s:%s...", config.HOST, config.PORT)
-
-    # ── Concurrent tasks ──────────────────────────────────────────────────────
     server_task = asyncio.create_task(server.serve(), name="uvicorn-server")
 
-    if not bot_disabled:
-        bot_task = asyncio.create_task(
-            dp.start_polling(
-                bot,
-                allowed_updates=[
-                    "message",
-                    "callback_query",
-                    "inline_query",
-                ],
-            ),
-            name="bot-polling",
-        )
-
-    if not bot_disabled:
-        # Reklama: restartdan keyin avtomatik davom etadi (agar yoqilgan bo'lsa)
-        asyncio.create_task(reklama.resume(), name="reklama-resume")
-
-    async def _shutdown_watcher() -> None:
-        """Wait for shutdown signal then stop both services in order."""
-        await shutdown_event.wait()
-        await reklama.shutdown()
-        logger.info("Stopping uvicorn...")
-        server.should_exit = True
-
-        if bot_task is not None and bot is not None:
-            logger.info("Stopping bot polling...")
-            bot_task.cancel()
-            try:
-                await bot_task
-            except asyncio.CancelledError:
-                pass
-            finally:
-                await bot.session.close()
-                logger.info("Bot session closed.")
-
     try:
+        if webhook_mode and bot is not None and dp is not None:
+            await _wait_for_server(server, server_task)
+            webhook_url = _webhook_public_url()
+            allowed_updates = dp.resolve_used_update_types()
+            if "chosen_inline_result" not in allowed_updates:
+                allowed_updates.append("chosen_inline_result")
+            await bot.set_webhook(
+                url=webhook_url,
+                secret_token=_webhook_secret(),
+                allowed_updates=allowed_updates,
+                drop_pending_updates=False,
+            )
+            logger.info(
+                "[WEBHOOK] Registered successfully: url=%s allowed_updates=%s; "
+                "drop_pending_updates=false",
+                webhook_url, allowed_updates,
+            )
+        elif not bot_disabled and bot is not None and dp is not None:
+            allowed_updates = dp.resolve_used_update_types()
+            if "chosen_inline_result" not in allowed_updates:
+                allowed_updates.append("chosen_inline_result")
+            bot_task = asyncio.create_task(
+                dp.start_polling(bot, allowed_updates=allowed_updates),
+                name="bot-polling",
+            )
+            logger.info("[STARTUP] Polling started; allowed_updates=%s", allowed_updates)
+
         if not bot_disabled:
-            logger.info("Starting bot polling...")
-        tasks = [server_task, _shutdown_watcher()]
+            asyncio.create_task(reklama.resume(), name="reklama-resume")
+
+        async def _shutdown_watcher() -> None:
+            await shutdown_event.wait()
+            await reklama.shutdown()
+            logger.info("Stopping uvicorn...")
+            server.should_exit = True
+            if bot_task is not None:
+                logger.info("Stopping bot polling...")
+                if not bot_task.done():
+                    bot_task.cancel()
+                try:
+                    await bot_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.exception("Bot polling task stopped with an error.")
+            # Do NOT delete the webhook here. During zero-downtime deploy the
+            # old container may shut down after the new one registered it.
+            if webhook_mode:
+                logger.info("[WEBHOOK] Leaving webhook registered for the replacement instance.")
+            logger.info("Graceful shutdown sequence finished.")
+
+        watcher_task = asyncio.create_task(_shutdown_watcher(), name="shutdown-watcher")
+
+        def _server_finished(task: asyncio.Task) -> None:
+            if shutdown_event.is_set() or task.cancelled():
+                return
+            error = task.exception()
+            if error is not None:
+                logger.error(
+                    "Uvicorn server exited unexpectedly: %s: %s",
+                    type(error).__name__, error,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+            else:
+                logger.error("Uvicorn server stopped before shutdown was requested.")
+            shutdown_event.set()
+
+        server_task.add_done_callback(_server_finished)
+
+        # The watcher owns the polling task lifecycle; don't include it in the
+        # gather below because its intentional cancellation is normal shutdown.
         if bot_task is not None:
-            tasks.insert(1, bot_task)
-        await asyncio.gather(*tasks)
+            def _polling_finished(task: asyncio.Task) -> None:
+                if task.cancelled():
+                    return
+                error = task.exception()
+                if error is not None:
+                    logger.error(
+                        "Bot polling task exited unexpectedly: %s: %s",
+                        type(error).__name__, error,
+                        exc_info=(type(error), error, error.__traceback__),
+                    )
+                    shutdown_event.set()
+            bot_task.add_done_callback(_polling_finished)
+        await asyncio.gather(server_task, watcher_task)
     except asyncio.CancelledError:
-        pass
+        raise
     except Exception:
-        logger.exception("Unexpected error in main gather")
+        logger.exception("Fatal application startup/runtime error")
+        server.should_exit = True
+        raise
     finally:
+        if bot is not None:
+            await bot.session.close()
         logger.info("Closing database pools...")
         for name, closer in [
             ("global_db", close_global_pool),
@@ -186,4 +283,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
-        pass  # already handled via signal handlers above
+        pass

@@ -13,6 +13,10 @@ class Config:
     ADMIN_ID: int = int(os.getenv("ADMIN_ID", "0"))
     BOT_USERNAME: str = os.getenv("BOT_USERNAME", "")
 
+    # Telegram delivery mode: auto (webhook on Render, polling elsewhere), webhook, or polling.
+    BOT_MODE: str = os.getenv("BOT_MODE", "auto").strip().lower()
+    WEBHOOK_URL: str = os.getenv("WEBHOOK_URL", "").strip()
+
     # Accept individual overrides; fall back to the shared Replit DB.
     GLOBAL_DATABASE_URL: str = os.getenv("GLOBAL_DATABASE_URL", "") or _default_db_url
     GAME_DATABASE_URL: str   = os.getenv("GAME_DATABASE_URL",   "") or _default_db_url

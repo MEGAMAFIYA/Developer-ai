@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiogram import Bot, Router
 from aiogram.types import (
@@ -199,53 +200,198 @@ async def inline_games(inline_query: InlineQuery) -> None:
 
 @router.chosen_inline_result()
 async def on_game_chosen(chosen: ChosenInlineResult, bot: Bot) -> None:
-    """Upgrade the just-sent text card into the real photo/GIF/video.
+    """Upgrade the selected inline text card to its real media and log every failure."""
+    result_id = chosen.result_id or ""
+    inline_id = chosen.inline_message_id
+    user_id = getattr(chosen.from_user, "id", None)
 
-    Fires right after a user picks a game from the inline list. Requires
-    "Inline feedback" to be enabled for the bot (@BotFather →
-    /setinlinefeedback → 100%), otherwise `inline_message_id` never
-    arrives and this handler has nothing to edit.
-    """
+    logger.info(
+        "[INLINE_MEDIA] chosen result received: result_id=%r user_id=%s "
+        "inline_message_id_present=%s query=%r",
+        result_id,
+        user_id,
+        bool(inline_id),
+        (chosen.query or "")[:160],
+    )
 
-    if not chosen.inline_message_id:
+    if not inline_id:
         logger.error(
-            "[INLINE] chosen_inline_result has no inline_message_id for slug=%s. "
-            "Telegram inline feedback must be enabled at 100%% in @BotFather "
-            "(/setinlinefeedback); otherwise the text card cannot be upgraded to GIF/video/photo.",
-            chosen.result_id,
+            "[INLINE_MEDIA] STOP: Telegram did not provide inline_message_id; "
+            "result_id=%r user_id=%s. Check @BotFather /setinlinefeedback = 100%% "
+            "and confirm chosen_inline_result is in Dispatcher allowed_updates.",
+            result_id,
+            user_id,
         )
         return
 
-    if not chosen.result_id.startswith("game:"):
+    if not result_id.startswith("game:"):
+        logger.warning(
+            "[INLINE_MEDIA] STOP: unsupported inline result id: %r user_id=%s",
+            result_id,
+            user_id,
+        )
         return
 
-    slug = chosen.result_id.removeprefix("game:")
+    slug = result_id.removeprefix("game:")
+    try:
+        game = await get_game_by_slug(slug)
+    except Exception:
+        logger.exception(
+            "[INLINE_MEDIA] STOP: database lookup failed: slug=%s user_id=%s",
+            slug,
+            user_id,
+        )
+        return
 
-    game = await get_game_by_slug(slug)
     if not game:
+        logger.error(
+            "[INLINE_MEDIA] STOP: selected game not found in database: slug=%s user_id=%s",
+            slug,
+            user_id,
+        )
         return
 
     name = str(game.get("name") or slug)
     description = str(game.get("description") or "")
     caption = _build_caption(name, description)
-    _, ad_chat_id = await _split_ad_tag(chosen.query or "")
-    keyboard = _build_keyboard(slug, chosen.from_user.id, ad_chat_id)
+    try:
+        _, ad_chat_id = await _split_ad_tag(chosen.query or "")
+        keyboard = _build_keyboard(slug, chosen.from_user.id, ad_chat_id)
+    except Exception:
+        logger.exception(
+            "[INLINE_MEDIA] STOP: could not build game keyboard/ad context: slug=%s query=%r",
+            slug,
+            (chosen.query or "")[:160],
+        )
+        return
 
     raw_image_url = str(game.get("image_url") or "").strip()
-    suffix = Path(raw_image_url.split("?", 1)[0]).suffix.lower()
-    if suffix == ".gif" and raw_image_url.startswith("/webapp/"):
-        local_gif = (WEBAPP_DIR / raw_image_url.removeprefix("/webapp/")).resolve()
-        if WEBAPP_DIR.resolve() in local_gif.parents and local_gif.is_file():
-            try:
-                from services.upload_service import ensure_gif_file
-                await ensure_gif_file(local_gif)
-            except Exception:
-                logger.exception("[INLINE] GIF asset is invalid and could not be repaired: slug=%s path=%s", slug, local_gif)
-                return
-    media_url = _public_url(raw_image_url)
+    parsed_url = urlsplit(raw_image_url)
+    suffix = Path(parsed_url.path).suffix.lower()
 
+    if not raw_image_url:
+        logger.warning(
+            "[INLINE_MEDIA] NO_MEDIA: game has empty image_url; slug=%s name=%r. "
+            "Telegram text card will remain text-only.",
+            slug,
+            name,
+        )
+        return
+
+    if suffix not in (_ANIMATION_EXTS | _PHOTO_EXTS):
+        logger.error(
+            "[INLINE_MEDIA] UNSUPPORTED_MEDIA: slug=%s image_url=%r suffix=%r "
+            "supported=%s. Text card will remain unchanged.",
+            slug,
+            raw_image_url[:300],
+            suffix,
+            sorted(_ANIMATION_EXTS | _PHOTO_EXTS),
+        )
+        return
+
+    # For local assets, verify the exact file before asking Telegram to fetch its URL.
+    if raw_image_url.startswith("/webapp/"):
+        try:
+            local_path = (WEBAPP_DIR / raw_image_url.removeprefix("/webapp/")).resolve()
+            webapp_root = WEBAPP_DIR.resolve()
+            if webapp_root not in local_path.parents:
+                logger.error(
+                    "[INLINE_MEDIA] INVALID_LOCAL_PATH: slug=%s path=%s is outside webapp root",
+                    slug,
+                    local_path,
+                )
+                return
+            if not local_path.is_file():
+                logger.error(
+                    "[INLINE_MEDIA] LOCAL_FILE_MISSING: slug=%s path=%s image_url=%r",
+                    slug,
+                    local_path,
+                    raw_image_url,
+                )
+                return
+
+            file_size = local_path.stat().st_size
+            with local_path.open("rb") as media_file:
+                header = media_file.read(32)
+            logger.info(
+                "[INLINE_MEDIA] local asset found: slug=%s path=%s size_bytes=%s "
+                "suffix=%s header_hex=%s",
+                slug,
+                local_path,
+                file_size,
+                suffix,
+                header[:16].hex(),
+            )
+
+            if file_size == 0:
+                logger.error(
+                    "[INLINE_MEDIA] EMPTY_LOCAL_FILE: slug=%s path=%s; cannot send empty media",
+                    slug,
+                    local_path,
+                )
+                return
+
+            if suffix == ".gif":
+                from services.upload_service import ensure_gif_file
+                try:
+                    await ensure_gif_file(local_path)
+                    with local_path.open("rb") as media_file:
+                        gif_header = media_file.read(6)
+                    if not gif_header.startswith((b"GIF87a", b"GIF89a")):
+                        raise RuntimeError(
+                            f"GIF signature check failed after normalization: {gif_header!r}"
+                        )
+                    logger.info(
+                        "[INLINE_MEDIA] GIF_VALID: slug=%s path=%s size_bytes=%s",
+                        slug,
+                        local_path,
+                        local_path.stat().st_size,
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "[INLINE_MEDIA] GIF_PREPARATION_FAILED: slug=%s path=%s "
+                        "error_type=%s error=%s",
+                        slug,
+                        local_path,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    return
+        except Exception:
+            logger.exception(
+                "[INLINE_MEDIA] LOCAL_ASSET_CHECK_FAILED: slug=%s image_url=%r",
+                slug,
+                raw_image_url[:300],
+            )
+            return
+    elif parsed_url.scheme not in {"http", "https"}:
+        logger.error(
+            "[INLINE_MEDIA] INVALID_MEDIA_URL: slug=%s image_url=%r; expected /webapp/... or http(s) URL",
+            slug,
+            raw_image_url[:300],
+        )
+        return
+    else:
+        # Do not print URL query parameters: they may contain signed access tokens.
+        logger.info(
+            "[INLINE_MEDIA] remote asset selected: slug=%s scheme=%s host=%s path=%s suffix=%s. "
+            "Telegram servers must be able to fetch this public URL.",
+            slug,
+            parsed_url.scheme,
+            parsed_url.hostname,
+            parsed_url.path[:240],
+            suffix,
+        )
+
+    media_url = _public_url(raw_image_url)
     if not media_url:
-        # No media to upgrade to — leave the text message as-is.
+        logger.error(
+            "[INLINE_MEDIA] PUBLIC_URL_RESOLUTION_FAILED: slug=%s raw_image_url=%r "
+            "WEBAPP_URL=%r",
+            slug,
+            raw_image_url[:300],
+            config.WEBAPP_URL,
+        )
         return
 
     try:
@@ -255,6 +401,7 @@ async def on_game_chosen(chosen: ChosenInlineResult, bot: Bot) -> None:
                 caption=caption,
                 parse_mode="HTML",
             )
+            media_kind = "animation/GIF"
         elif suffix == ".mp4":
             media = InputMediaVideo(
                 media=media_url,
@@ -262,24 +409,56 @@ async def on_game_chosen(chosen: ChosenInlineResult, bot: Bot) -> None:
                 parse_mode="HTML",
                 supports_streaming=True,
             )
+            media_kind = "video/MP4"
         elif suffix in _PHOTO_EXTS:
             media = InputMediaPhoto(
                 media=media_url,
                 caption=caption,
                 parse_mode="HTML",
             )
-        else:
+            media_kind = "photo"
+        else:  # Defensive; suffix was checked above.
+            logger.error(
+                "[INLINE_MEDIA] NO_MEDIA_HANDLER: slug=%s suffix=%s",
+                slug,
+                suffix,
+            )
             return
 
+        logger.info(
+            "[INLINE_MEDIA] edit_message_media starting: slug=%s media_kind=%s "
+            "inline_message_id_present=%s public_url_host=%s public_url_path=%s",
+            slug,
+            media_kind,
+            bool(inline_id),
+            urlsplit(media_url).hostname,
+            urlsplit(media_url).path[:240],
+        )
         await bot.edit_message_media(
-            inline_message_id=chosen.inline_message_id,
+            inline_message_id=inline_id,
             media=media,
             reply_markup=keyboard,
         )
-
-    except Exception as exc:
-        logger.warning(
-            "[INLINE] Could not upgrade message media for %s: %s",
+        logger.info(
+            "[INLINE_MEDIA] SUCCESS: slug=%s media_kind=%s user_id=%s "
+            "inline_message_id=%s",
             slug,
+            media_kind,
+            user_id,
+            inline_id,
+        )
+    except Exception as exc:
+        logger.exception(
+            "[INLINE_MEDIA] TELEGRAM_EDIT_MEDIA_FAILED: slug=%s media_kind=%s "
+            "user_id=%s inline_message_id=%s error_type=%s error=%s. "
+            "Telegram Bot API rejected the media edit; inspect the exact Telegram error above. "
+            "Common causes include an inaccessible URL, wrong MIME/file bytes, file size limits, "
+            "or trying to edit a text-only inline message as media.",
+            slug,
+            locals().get("media_kind", "unknown"),
+            user_id,
+            inline_id,
+            type(exc).__name__,
             exc,
         )
+
